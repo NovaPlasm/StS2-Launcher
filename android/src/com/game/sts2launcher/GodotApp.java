@@ -20,7 +20,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.security.KeyStore;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -103,29 +106,37 @@ public class GodotApp extends GodotActivity {
 	// Copies .NET BCL from APK assets and game assemblies from the download
 	// directory
 	// into the location Godot expects. Skips if already done unless the APK version
-	// changed.
+	// or the downloaded game assemblies changed (game update or branch switch).
 	private void setupAssemblies() {
 		File srcDir = findAssembliesDir();
 		File destDir = new File(getFilesDir(), ".godot/mono/publish/arm64");
 
 		boolean versionChanged = isNewVersion();
 
+		SharedPreferences prefs = getSharedPreferences("sts2mobile", MODE_PRIVATE);
+		String fingerprint = fingerprintAssemblies(srcDir);
+		boolean gameChanged = !fingerprint.equals(prefs.getString("game_assemblies_fingerprint", ""));
+
 		File patcherMarker = new File(destDir, "STS2Mobile.dll");
 		File sts2Marker = new File(destDir, "sts2.dll");
-		if (sts2Marker.exists() && patcherMarker.exists() && !versionChanged) {
+		if (sts2Marker.exists() && patcherMarker.exists() && !versionChanged && !gameChanged) {
 			Log.i(TAG, "Assemblies already set up at: " + destDir.getAbsolutePath());
 			return;
 		}
 
 		if (versionChanged) {
 			Log.i(TAG, "New version detected, re-copying all assemblies");
+		} else if (gameChanged) {
+			Log.i(TAG, "Game assemblies changed, re-copying");
 		}
 
 		destDir.mkdirs();
 
+		Set<String> bclNames = new HashSet<>();
 		try {
 			String[] bclFiles = getAssets().list("dotnet_bcl");
 			if (bclFiles != null) {
+				bclNames.addAll(Arrays.asList(bclFiles));
 				int count = 0;
 				for (String name : bclFiles) {
 					try (InputStream in = getAssets().open("dotnet_bcl/" + name);
@@ -144,7 +155,7 @@ public class GodotApp extends GodotActivity {
 			Log.e(TAG, "Failed to copy BCL assemblies", e);
 		}
 
-		// Only copy game assemblies that don't already exist in BCL. The depot has
+		// Only copy game assemblies that aren't part of the BCL. The depot has
 		// desktop
 		// CoreCLR versions that are incompatible with Android's Mono runtime.
 		if (!srcDir.exists() || !srcDir.isDirectory()) {
@@ -158,25 +169,45 @@ public class GodotApp extends GodotActivity {
 			return;
 
 		int count = 0;
+		boolean allCopied = true;
 		for (File src : files) {
 			if (src.isFile()) {
 				String name = src.getName();
-				if (name.endsWith(".so")) {
+				if (name.endsWith(".so") || bclNames.contains(name)) {
 					continue;
 				}
 				File dest = new File(destDir, name);
-				if (dest.exists()) {
-					continue;
-				}
 				try {
 					copyFile(src, dest);
 					count++;
 				} catch (IOException e) {
+					allCopied = false;
 					Log.e(TAG, "Failed to copy: " + name, e);
 				}
 			}
 		}
 		Log.i(TAG, "Copied " + count + " game assembly files");
+
+		// Recorded only on success so a failed copy is retried on the next launch.
+		if (allCopied) {
+			prefs.edit().putString("game_assemblies_fingerprint", fingerprint).apply();
+		}
+	}
+
+	// Identifies the downloaded game assemblies by name, size and modification time.
+	private String fingerprintAssemblies(File dir) {
+		File[] files = dir.listFiles();
+		if (files == null)
+			return "";
+		Arrays.sort(files);
+		StringBuilder sb = new StringBuilder();
+		for (File file : files) {
+			if (file.isFile()) {
+				sb.append(file.getName()).append('|').append(file.length()).append('|')
+						.append(file.lastModified()).append('\n');
+			}
+		}
+		return sb.toString();
 	}
 
 	private File findAssembliesDir() {

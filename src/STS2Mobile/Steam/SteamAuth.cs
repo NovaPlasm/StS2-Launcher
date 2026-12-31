@@ -88,7 +88,9 @@ public class SteamAuth : IDisposable
                 );
         }
 
-        Log($"Authenticating as '{username}'...");
+        // Account names and emails stay out of the log: it goes to logcat and to the
+        // on-screen console, which people screenshot for bug reports.
+        Log("Authenticating...");
 
         var authSession = await _client.Authentication.BeginAuthSessionViaCredentialsAsync(
             new AuthSessionDetails
@@ -105,7 +107,7 @@ public class SteamAuth : IDisposable
 
         string newGuardData = pollResponse.NewGuardData ?? guardData;
 
-        Log($"Authentication successful for '{pollResponse.AccountName}'");
+        Log("Authentication successful");
 
         return new AuthResult(pollResponse.AccountName, pollResponse.RefreshToken, newGuardData);
     }
@@ -185,7 +187,7 @@ public class SteamAuth : IDisposable
             _auth.Log(
                 previousCodeWasIncorrect
                     ? "Previous email code was incorrect, requesting new code"
-                    : $"Steam Guard email code sent to {email}"
+                    : "Steam Guard code sent to your email"
             );
 
             if (_auth.CodeProvider == null)

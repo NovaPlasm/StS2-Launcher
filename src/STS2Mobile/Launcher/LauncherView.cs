@@ -11,6 +11,7 @@ public class LauncherView
 {
     public LoginSection Login { get; }
     public CodeSection Code { get; }
+    public BranchSection Branch { get; }
     public DownloadSection Download { get; }
     public ActionSection Actions { get; }
     public LogView Log { get; }
@@ -24,16 +25,13 @@ public class LauncherView
     {
         _parent = parent;
         _scale = scale;
-        parent.SetAnchorsPreset(Control.LayoutPreset.FullRect);
-
-        var vpSize = parent.GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920, 1080);
 
         var bg = new ScreenBackground();
         bg.GuiInput += DismissKeyboard;
         parent.AddChild(bg);
 
         _panel = new StyledPanel(scale, widthRatio: 0.9f);
-        _panel.UpdateSizeFromViewport(vpSize);
+        _panel.UpdateSizeFromViewport(parent.Size);
         _panel.Panel.GuiInput += DismissKeyboard;
         parent.AddChild(_panel);
         _panelBaseY = _panel.Position.Y;
@@ -68,6 +66,9 @@ public class LauncherView
 
         Code = new CodeSection(scale);
         left.AddChild(Code);
+
+        Branch = new BranchSection(scale);
+        left.AddChild(Branch);
 
         Download = new DownloadSection(scale);
         left.AddChild(Download);
@@ -120,9 +121,13 @@ public class LauncherView
     {
         Login.Visible = false;
         Code.Visible = false;
+        Branch.Visible = false;
         Download.Visible = false;
         Actions.HideAll();
     }
+
+    // Call after the parent has been refitted to a new viewport size.
+    public void OnResized() => _panel.UpdateSizeFromViewport(_parent.Size);
 
     public void UpdateKeyboardOffset()
     {
@@ -131,7 +136,7 @@ public class LauncherView
         {
             var windowSize = DisplayServer.WindowGetSize();
             var vpSize = _parent.GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920, 1080);
-            var scale = vpSize.Y / windowSize.Y;
+            var scale = vpSize.Y / windowSize.Y / _parent.Scale.Y;
             var offset = kbHeight * scale * 0.5f;
             _panel.Position = new Vector2(_panel.Position.X, _panelBaseY - offset);
         }

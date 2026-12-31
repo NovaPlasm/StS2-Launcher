@@ -103,6 +103,7 @@ public static class LauncherPatches
     private static async Task RunLauncherThenGame(object game)
     {
         var gameNode = (Node)game;
+        UiScalePatches.WatchWindowResize(gameNode.GetTree().Root);
 
         var launcher = new LauncherUI();
         gameNode.AddChild(launcher);

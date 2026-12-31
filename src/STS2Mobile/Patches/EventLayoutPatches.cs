@@ -97,8 +97,10 @@ public static class EventLayoutPatches
             return;
         }
 
-        float scale = UiScalePatches.UiScalePercent / 100f;
-        float shiftUp = layout.Size.Y * (1f - 1f / scale) * 0.5f;
+        // Shift by the share of the 1080px design height that isn't visible. Near-square
+        // screens expand vertically, so they lose less height than the scale implies.
+        float visibleShare = Math.Min(window.GetVisibleRect().Size.Y / 1080f, 1f);
+        float shiftUp = layout.Size.Y * (1f - visibleShare) * 0.5f;
         layout.Position = new Vector2(layout.Position.X, -shiftUp);
 
         float margin = 40f;

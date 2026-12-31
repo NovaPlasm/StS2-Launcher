@@ -10,10 +10,14 @@ An Android launcher for Slay the Spire 2, built on a custom Godot 4.5.1 engine w
   Login via SteamKit2 with Steam Guard 2FA support.
 - **Game file download**  
   Depot download directly from Steam, with update checking.
+- **Beta branch**  
+  Switch between Steam's `public` and `public-beta` branches from the launcher.
 - **Cloud saves**  
   Full Steam cloud sync via SteamKit2's CCloud API, with timestamp-aware conflict resolution and non-blocking background uploads.
 - **Mobile adaptation**  
   Touch input, UI scaling, layout adjustments, and app lifecycle handling via Harmony runtime patches.
+- **Foldables**  
+  Fills near-square inner displays and re-lays out when folded or unfolded mid-session.
 - **LAN multiplayer**  
   UDP broadcast discovery and manual IP join.
 - **Shader warmup**  
@@ -102,6 +106,13 @@ bash scripts/build-godot.sh
 # Rebuild native stubs (requires Android NDK)
 bash src/stubs/build_stubs.sh
 ```
+
+## Beta Branch
+
+Tap **Game Branch** in the launcher, confirm, then download. Every file that differs is downloaded in full, including the main game PCK, so expect a large download. The app must be restarted afterwards.
+
+- Both branches share the same local and cloud saves. Saves used on beta may not load on public, so back them up first.
+- The launcher patches game code at runtime, so a beta build can break it. If the patches can't be applied, the launcher opens on its own and lets you switch back to public.
 
 ## LAN Multiplayer
 

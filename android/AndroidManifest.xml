@@ -41,6 +41,8 @@
   >
     <profileable android:shell="true" android:enabled="true" tools:targetApi="29" />
 
+    <!-- Must stay resizeable: otherwise unfolding a foldable leaves the activity
+         letterboxed at the cover screen's size (size compatibility mode). -->
     <activity
       android:name=".GodotApp"
       android:label="StS2 Launcher"
@@ -51,7 +53,7 @@
       android:screenOrientation="landscape"
       android:windowSoftInputMode="adjustResize"
       android:configChanges="layoutDirection|locale|orientation|keyboardHidden|screenSize|smallestScreenSize|density|keyboard|navigation|screenLayout|uiMode"
-      android:resizeableActivity="false"
+      android:resizeableActivity="true"
       tools:ignore="UnusedAttribute"
     >
       <intent-filter>

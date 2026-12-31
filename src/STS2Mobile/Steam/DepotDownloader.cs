@@ -27,12 +27,15 @@ public class DownloadProgress
 public class DepotDownloader : IDisposable
 {
     private const uint AppId = 2868840;
+    private const string PckFileName = "SlayTheSpire2.pck";
     private const int MaxRetries = 5;
     private const int MaxConcurrentDownloads = 8;
 
     private readonly SteamConnection _connection;
     private readonly string _gameDir;
     private readonly string _stateDir;
+    private readonly string _branch;
+    private readonly InstallState _installState;
     private readonly Client _cdnClient;
     private readonly DownloadProgress _progress = new();
 
@@ -48,9 +51,15 @@ public class DepotDownloader : IDisposable
     public event Action<DownloadProgress> ProgressChanged;
     public event Action<string> LogMessage;
 
-    public DepotDownloader(SteamConnection connection, string dataDir)
+    public DepotDownloader(
+        SteamConnection connection,
+        string dataDir,
+        string branch = GameBranch.Public
+    )
     {
         _connection = connection;
+        _branch = branch;
+        _installState = new InstallState(dataDir);
         _gameDir = Path.Combine(dataDir, "game");
         _stateDir = Path.Combine(dataDir, "download_state");
         _cdnClient = new Client(connection.Client);
@@ -63,6 +72,12 @@ public class DepotDownloader : IDisposable
         try
         {
             Directory.CreateDirectory(_stateDir);
+
+            if (_installState.IsIncomplete)
+            {
+                Log("Previous download was interrupted, files need repair");
+                return true;
+            }
 
             ulong accessToken = _connection.AppAccessToken;
             var infoResult = await _connection.Apps.PICSGetProductInfo(
@@ -86,7 +101,7 @@ public class DepotDownloader : IDisposable
             _appInfoCache[AppId] = appInfo;
             var depots = await ParseDepotsAsync(appInfo.KeyValues["depots"]);
 
-            foreach (var (depotId, manifestId) in depots)
+            foreach (var (depotId, manifestId, _) in depots)
             {
                 ct.ThrowIfCancellationRequested();
                 if (LoadCachedManifestId(depotId) != manifestId)
@@ -113,7 +128,7 @@ public class DepotDownloader : IDisposable
             Directory.CreateDirectory(_gameDir);
             Directory.CreateDirectory(_stateDir);
 
-            Log("Fetching app info...");
+            Log($"Fetching app info ({_branch} branch)...");
 
             ulong accessToken = _connection.AppAccessToken;
             var infoResult = await _connection.Apps.PICSGetProductInfo(
@@ -158,16 +173,17 @@ public class DepotDownloader : IDisposable
 
             Log($"Using {_servers.Count} CDN servers");
 
-            foreach (var (depotId, manifestId) in depots)
+            foreach (var (depotId, manifestId, sourceBranch) in depots)
             {
                 ct.ThrowIfCancellationRequested();
-                await DownloadDepotAsync(depotId, manifestId, ct);
+                await DownloadDepotAsync(depotId, manifestId, sourceBranch, ct);
             }
 
             Log("All game files downloaded!");
 
             // Remove Sentry plugin references (no android.arm64 build exists).
-            PatchGamePck(Path.Combine(_gameDir, "SlayTheSpire2.pck"));
+            PatchGamePck(Path.Combine(_gameDir, PckFileName));
+            _installState.Commit(_branch);
         }
         finally
         {
@@ -175,11 +191,11 @@ public class DepotDownloader : IDisposable
         }
     }
 
-    private async Task<List<(uint DepotId, ulong ManifestId)>> ParseDepotsAsync(
-        KeyValue depotSection
-    )
+    private async Task<
+        List<(uint DepotId, ulong ManifestId, string SourceBranch)>
+    > ParseDepotsAsync(KeyValue depotSection)
     {
-        var result = new List<(uint, ulong)>();
+        var result = new List<(uint DepotId, ulong ManifestId, string SourceBranch)>();
 
         foreach (var depot in depotSection.Children)
         {
@@ -225,19 +241,30 @@ public class DepotDownloader : IDisposable
                     continue;
             }
 
-            var gidNode = manifests["public"]["gid"];
-            if (gidNode == KeyValue.Invalid || gidNode.Value == null)
-                continue;
+            // A depot that a branch doesn't override is shared with public.
+            var sourceBranch = _branch;
+            if (!TryGetManifestId(manifests, sourceBranch, out var manifestId))
+            {
+                sourceBranch = GameBranch.Public;
+                if (!TryGetManifestId(manifests, sourceBranch, out manifestId))
+                    continue;
+            }
 
-            if (!ulong.TryParse(gidNode.Value, out var manifestId))
-                continue;
-
-            Log($"Found depot {depotId} manifest {manifestId}");
-            result.Add((depotId, manifestId));
+            Log($"Found depot {depotId} manifest {manifestId} ({sourceBranch})");
+            result.Add((depotId, manifestId, sourceBranch));
         }
+
+        // Without this check a missing branch would silently install the public build.
+        if (result.Count > 0 && result.All(d => d.SourceBranch != _branch))
+            throw new Exception(
+                $"Steam has no '{_branch}' build right now. Switch to another game branch."
+            );
 
         return result;
     }
+
+    private static bool TryGetManifestId(KeyValue manifests, string branch, out ulong manifestId) =>
+        ulong.TryParse(manifests[branch]["gid"].Value, out manifestId);
 
     private async Task<SteamApps.PICSProductInfoCallback.PICSProductInfo> GetAppInfoAsync(
         uint appId
@@ -292,7 +319,11 @@ public class DepotDownloader : IDisposable
         return null;
     }
 
-    private async Task<ulong> GetManifestRequestCodeAsync(uint depotId, ulong manifestId)
+    private async Task<ulong> GetManifestRequestCodeAsync(
+        uint depotId,
+        ulong manifestId,
+        string sourceBranch
+    )
     {
         if (
             _manifestRequestCodes.TryGetValue(depotId, out var cached)
@@ -306,7 +337,7 @@ public class DepotDownloader : IDisposable
             depotId,
             AppId,
             manifestId,
-            "public"
+            sourceBranch
         );
         if (code == 0)
             throw new Exception(
@@ -318,7 +349,12 @@ public class DepotDownloader : IDisposable
         return code;
     }
 
-    private async Task DownloadDepotAsync(uint depotId, ulong manifestId, CancellationToken ct)
+    private async Task DownloadDepotAsync(
+        uint depotId,
+        ulong manifestId,
+        string sourceBranch,
+        CancellationToken ct
+    )
     {
         Log($"Processing depot {depotId}...");
 
@@ -329,7 +365,11 @@ public class DepotDownloader : IDisposable
             throw new Exception($"Failed to get depot key for {depotId}: {keyResult.Result}");
         var depotKey = keyResult.DepotKey;
 
-        var manifestRequestCode = await GetManifestRequestCodeAsync(depotId, manifestId);
+        var manifestRequestCode = await GetManifestRequestCodeAsync(
+            depotId,
+            manifestId,
+            sourceBranch
+        );
 
         Log($"Downloading manifest for depot {depotId}...");
         DepotManifest manifest = null;
@@ -390,6 +430,10 @@ public class DepotDownloader : IDisposable
         // manifest diff, plus any existing files that fail on-disk SHA-1 verification.
         var filesToDownload = GetFilesNeedingDownload(oldManifest, manifest, isUpdate);
         var filesToDelete = GetFilesToDelete(oldManifest, manifest);
+
+        // From here on the install is a mix of two builds until every depot finishes.
+        if (filesToDownload.Count > 0 || filesToDelete.Count > 0)
+            _installState.Begin(_branch);
 
         foreach (var fileName in filesToDelete)
         {
@@ -584,6 +628,10 @@ public class DepotDownloader : IDisposable
             File.Delete(tempPath);
             throw new Exception($"SHA-1 verification failed for {fileName} after download");
         }
+
+        // Patch before the move so an interrupted download never leaves an unpatched PCK.
+        if (fileName == PckFileName)
+            PatchGamePck(tempPath);
 
         File.Move(tempPath, filePath, overwrite: true);
     }

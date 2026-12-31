@@ -14,6 +14,7 @@ public class LauncherController
     private readonly LauncherView _view;
     private readonly Action<Action> _runOnMainThread;
     private volatile bool _checkingForUpdates;
+    private volatile bool _downloading;
 
     public LauncherController(
         LauncherModel model,
@@ -54,19 +55,18 @@ public class LauncherController
         _model.DownloadCompleted += () =>
             _runOnMainThread(() =>
             {
+                EndDownload();
                 _view.SetStatus("Download complete! Restart to play.");
                 _view.Download.Visible = false;
                 if (LauncherModel.GameFilesReady())
-                {
-                    var text = _model.InGameMode ? "PLAY" : "RESTART APP";
-                    _view.Actions.ShowLaunch(text, showCloudSync: false, showUpdate: false);
-                }
+                    _view.Actions.ShowLaunch(LaunchText, showCloudSync: false, showUpdate: false);
                 else
                     _view.Actions.ShowRetry();
             });
         _model.DownloadFailed += msg =>
             _runOnMainThread(() =>
             {
+                EndDownload();
                 if (msg == null)
                 {
                     _view.Download.Reset();
@@ -78,6 +78,7 @@ public class LauncherController
         _model.DownloadCancelled += () =>
             _runOnMainThread(() =>
             {
+                EndDownload();
                 _view.SetStatus("Download cancelled");
                 _view.Download.SetButtonDisabled(false);
             });
@@ -106,6 +107,7 @@ public class LauncherController
 
         _view.Login.LoginRequested += OnLoginPressed;
         _view.Code.CodeSubmitted += OnCodeSubmitPressed;
+        _view.Branch.SwitchRequested += OnBranchSwitchPressed;
         _view.Download.DownloadRequested += OnDownloadPressed;
         _view.Actions.LaunchPressed += OnLaunchPressed;
         _view.Actions.RetryPressed += OnRetryPressed;
@@ -122,8 +124,53 @@ public class LauncherController
             AppPaths.EnsureExternalDirectories();
         _view.Actions.SetCloudSyncChecked(LauncherModel.LoadCloudSyncPref());
 
+        // Outside game mode with a complete install, the game's patches failed to apply.
+        if (!_model.InGameMode && !_model.NeedsDownload)
+            _view.AppendColoredLog(
+                "This launcher version could not patch the installed game build "
+                    + $"({GameBranch.DisplayName(_model.SelectedBranch)} branch). "
+                    + "Switch game branch or update the launcher.",
+                YellowLog
+            );
+
         var result = _model.StartSession();
         HandleFastPath(result);
+    }
+
+    private string LaunchText => _model.CanPlayInPlace ? "PLAY" : "RESTART APP";
+
+    // Shows either the launch controls or the download prompt, depending on whether
+    // the files on disk match the selected branch.
+    private void ShowGameState(bool showUpdate = true)
+    {
+        _view.Branch.ShowBranch(_model.SelectedBranch);
+
+        if (_model.NeedsDownload)
+        {
+            _view.Actions.HideAll();
+            _view.Download.Visible = true;
+            _view.Download.Reset(DownloadText());
+        }
+        else
+        {
+            _view.Download.Visible = false;
+            _view.Actions.ShowLaunch(LaunchText, showCloudSync: true, showUpdate);
+        }
+    }
+
+    private string DownloadText()
+    {
+        if (_model.DownloadInterrupted)
+            return "RESUME DOWNLOAD";
+        if (!LauncherModel.GameFilesReady())
+            return "DOWNLOAD GAME FILES";
+        return $"DOWNLOAD {GameBranch.DisplayName(_model.SelectedBranch).ToUpperInvariant()} BUILD";
+    }
+
+    private void EndDownload()
+    {
+        _downloading = false;
+        _view.Branch.SetDisabled(false);
     }
 
     private void HandleFastPath(FastPathResult result)
@@ -132,8 +179,7 @@ public class LauncherController
         {
             case FastPathResult.ReadyToLaunch:
                 _view.SetStatus($"Welcome back, {_model.AccountName}");
-                var text = _model.InGameMode ? "PLAY" : "RESTART APP";
-                _view.Actions.ShowLaunch(text, showCloudSync: true, showUpdate: true);
+                ShowGameState();
                 break;
 
             case FastPathResult.AutoConnect:
@@ -164,14 +210,13 @@ public class LauncherController
                 or SessionState.VerifyingOwnership
         )
         {
-            if (_model.HasOwnershipMarker() && LauncherModel.GameFilesReady())
+            if (_model.HasOwnershipMarker() && !_model.NeedsDownload)
             {
                 _runOnMainThread(() =>
                 {
                     _view.SetStatus("No connection — saved credentials will be used");
                     _view.AppendLog("Connection timed out. Valid ownership marker found.");
-                    var text = _model.InGameMode ? "PLAY" : "RESTART APP";
-                    _view.Actions.ShowLaunch(text, showCloudSync: true, showUpdate: false);
+                    ShowGameState(showUpdate: false);
                 });
             }
             else
@@ -198,6 +243,11 @@ public class LauncherController
             return;
 
         if (_checkingForUpdates)
+            return;
+
+        // Keep the progress bar up while a download connects. Failures still fall
+        // through so an expired login shows the login form.
+        if (_downloading && state != SessionState.Failed)
             return;
 
         // After successful login, ignore session disconnects — cloud ops use
@@ -230,16 +280,7 @@ public class LauncherController
             case SessionState.LoggedIn:
                 _model.ConnectionResolved = true;
                 _view.SetStatus($"Logged in as {_model.AccountName}");
-                if (LauncherModel.GameFilesReady())
-                {
-                    var text = _model.InGameMode ? "PLAY" : "RESTART APP";
-                    _view.Actions.ShowLaunch(text, showCloudSync: true, showUpdate: true);
-                }
-                else
-                {
-                    _view.Download.Visible = true;
-                    _view.Download.SetButtonDisabled(false);
-                }
+                ShowGameState();
                 break;
 
             case SessionState.Failed:
@@ -270,8 +311,33 @@ public class LauncherController
         _model.SubmitCode(code);
     }
 
+    private void OnBranchSwitchPressed()
+    {
+        var target = _model.SelectedBranch == GameBranch.Beta ? GameBranch.Public : GameBranch.Beta;
+
+        var warning =
+            target == GameBranch.Beta
+                ? "Switch to the beta branch?\nBeta builds may not work with this launcher. "
+                    + "Saves are shared between branches, and saves used on beta may not load "
+                    + "on public, so back them up first."
+                : "Switch to the public branch?\nSaves already used on beta may not load "
+                    + "on public, so back them up first.";
+
+        ShowConfirmation(
+            warning,
+            () =>
+            {
+                _model.SelectedBranch = target;
+                _view.SetStatus($"{GameBranch.DisplayName(target)} branch selected");
+                ShowGameState();
+            }
+        );
+    }
+
     private async void OnDownloadPressed()
     {
+        _downloading = true;
+        _view.Branch.SetDisabled(true);
         _view.Download.ShowProgress("Connecting to Steam...");
         await _model.StartDownloadAsync();
     }
@@ -279,6 +345,7 @@ public class LauncherController
     private async void OnCheckForUpdatesPressed()
     {
         _checkingForUpdates = true;
+        _view.Branch.SetDisabled(true);
         _view.Actions.SetUpdateButtonDisabled(true);
         _view.Actions.SetUpdateButtonText("Checking...");
 
@@ -288,6 +355,7 @@ public class LauncherController
         await appUpdateTask;
 
         _checkingForUpdates = false;
+        _runOnMainThread(() => _view.Branch.SetDisabled(false));
     }
 
     private static readonly Color YellowLog = new(1f, 0.85f, 0.2f);

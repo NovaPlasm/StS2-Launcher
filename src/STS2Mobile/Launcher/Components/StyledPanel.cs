@@ -33,19 +33,22 @@ public class StyledPanel : CenterContainer
         // Defer viewport-based sizing until in tree
         _panelContainer = panelContainer;
         _widthRatio = widthRatio;
+        _scale = scale;
     }
 
     public PanelContainer Panel => _panelContainer;
     private readonly PanelContainer _panelContainer;
     private readonly float _widthRatio;
+    private readonly float _scale;
 
-    private const float MaxWidth = 1400f;
-    private const float MaxHeight = 800f;
+    // Unscaled units, so the panel keeps its proportions on every screen.
+    private const float MaxWidth = 700f;
+    private const float MaxHeight = 640f;
 
     public void UpdateSizeFromViewport(Vector2 vpSize)
     {
-        var w = Math.Min(vpSize.X * _widthRatio, MaxWidth);
-        var h = Math.Min(vpSize.Y * 0.85f, MaxHeight);
+        var w = Math.Min(vpSize.X * _widthRatio, MaxWidth * _scale);
+        var h = Math.Min(vpSize.Y * 0.85f, MaxHeight * _scale);
         _panelContainer.CustomMinimumSize = new Vector2(w, h);
     }
 

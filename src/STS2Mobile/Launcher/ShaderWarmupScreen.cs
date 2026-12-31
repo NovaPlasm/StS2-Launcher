@@ -18,6 +18,8 @@ public class ShaderWarmupScreen : Control
 
     private TaskCompletionSource<bool> _tcs;
     private float _scale;
+    private Vector2 _viewportSize;
+    private StyledPanel _panel;
     private Label _statusLabel;
     private Label _detailLabel;
     private ProgressBar _progressBar;
@@ -67,10 +69,9 @@ public class ShaderWarmupScreen : Control
 
         try
         {
-            var vpSize = GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920, 1080);
-            SetAnchorsPreset(LayoutPreset.FullRect);
-            Size = vpSize;
             BuildUI();
+            GetTree().ProcessFrame += RefitIfResized;
+            TreeExiting += () => GetTree().ProcessFrame -= RefitIfResized;
             PatchHelper.Log("[ShaderWarmup] Screen initialized");
         }
         catch (Exception ex)
@@ -85,31 +86,41 @@ public class ShaderWarmupScreen : Control
 
     private void BuildUI()
     {
-        SetAnchorsPreset(LayoutPreset.FullRect);
-
-        var vpSize = GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920, 1080);
-        _scale = Math.Max(vpSize.X, vpSize.Y) / 960f;
+        _viewportSize = GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920, 1080);
+        _scale = ViewportFit.ScaleFor(_viewportSize);
+        ViewportFit.Apply(this, _scale, _viewportSize);
 
         var bg = new ScreenBackground();
         AddChild(bg);
 
-        var panel = new StyledPanel(_scale, widthRatio: 0.5f);
-        panel.UpdateSizeFromViewport(vpSize);
-        AddChild(panel);
+        _panel = new StyledPanel(_scale, widthRatio: 0.5f);
+        _panel.UpdateSizeFromViewport(Size);
+        AddChild(_panel);
 
         _statusLabel = new StyledLabel("Compiling shaders...", _scale, fontSize: 20);
-        panel.Content.AddChild(_statusLabel);
+        _panel.Content.AddChild(_statusLabel);
 
         _progressBar = new StyledProgressBar(_scale);
         _progressBar.MinValue = 0;
         _progressBar.MaxValue = 100;
         _progressBar.Value = 0;
         _progressBar.ShowPercentage = true;
-        panel.Content.AddChild(_progressBar);
+        _panel.Content.AddChild(_progressBar);
 
         _detailLabel = new StyledLabel("Enumerating resources...", _scale, fontSize: 12);
         _detailLabel.Modulate = new Color(0.7f, 0.7f, 0.7f);
-        panel.Content.AddChild(_detailLabel);
+        _panel.Content.AddChild(_detailLabel);
+    }
+
+    private void RefitIfResized()
+    {
+        var vpSize = GetViewport()?.GetVisibleRect().Size ?? _viewportSize;
+        if (vpSize == _viewportSize || vpSize.X <= 0 || vpSize.Y <= 0)
+            return;
+
+        _viewportSize = vpSize;
+        ViewportFit.Apply(this, _scale, vpSize);
+        _panel.UpdateSizeFromViewport(Size);
     }
 
     private async void RunWarmup()

@@ -11,6 +11,8 @@ namespace STS2Mobile.Patches;
 // is above 100%.
 public static class MobileLayoutPatches
 {
+    private static readonly StringName LogoOriginMeta = "sts2mobile_logo_origin";
+
     public static void Apply(Harmony harmony)
     {
         var sts2Asm = typeof(MegaCrit.Sts2.Core.Nodes.NGame).Assembly;
@@ -95,7 +97,11 @@ public static class MobileLayoutPatches
             var logo = bg.GetNodeOrNull<Node2D>("%Logo");
             if (logo != null)
             {
-                var pos = logo.Position;
+                // This runs again on every scale or window change, so offset from the
+                // scene's original position rather than the current one.
+                if (!logo.HasMeta(LogoOriginMeta))
+                    logo.SetMeta(LogoOriginMeta, logo.Position);
+                var pos = (Vector2)logo.GetMeta(LogoOriginMeta);
                 logo.Position = new Vector2(viewportWidth * 0.25f + pos.X, pos.Y);
             }
         }

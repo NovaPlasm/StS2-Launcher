@@ -38,7 +38,8 @@ public static class MerchantLayoutPatches
         {
             var node = (Node)__instance;
             var window = node.GetTree().Root;
-            float scaledHeight = (float)window.ContentScaleSize.Y;
+            // Visible height, not ContentScaleSize: near-square screens expand vertically.
+            float scaledHeight = window.GetVisibleRect().Size.Y;
 
             if (scaledHeight >= 1080f)
                 return true;

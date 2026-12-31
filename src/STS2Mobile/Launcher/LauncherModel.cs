@@ -16,6 +16,7 @@ public class LauncherModel : IDisposable
 {
     private readonly string _dataDir;
     private readonly SteamCredentialStore _credentialStore;
+    private readonly InstallState _installState;
 
     private SteamConnection _connection;
     private SteamAuth _auth;
@@ -45,6 +46,23 @@ public class LauncherModel : IDisposable
                 _launchTcs = new TaskCompletionSource<bool>();
         }
     }
+
+    // The branch downloads and update checks use. Differs from the installed branch
+    // between choosing a new one and finishing its download.
+    public string SelectedBranch { get; set; }
+
+    public bool DownloadInterrupted => _installState.PendingBranch == SelectedBranch;
+
+    public bool NeedsDownload =>
+        !GameFilesReady()
+        || _installState.IsIncomplete
+        || SelectedBranch != _installState.InstalledBranch;
+
+    // Set once a download replaces files this process has already loaded.
+    public bool RestartRequired { get; private set; }
+
+    public bool CanPlayInPlace => InGameMode && !RestartRequired;
+
     public string AccountName => _credentialStore.AccountName;
     public string SavedAccountName => _credentialStore.AccountName;
     public string SavedRefreshToken => _credentialStore.RefreshToken;
@@ -66,6 +84,8 @@ public class LauncherModel : IDisposable
     {
         _dataDir = dataDir;
         _credentialStore = new SteamCredentialStore(dataDir);
+        _installState = new InstallState(dataDir);
+        SelectedBranch = _installState.PendingBranch ?? _installState.InstalledBranch;
     }
 
     public Task WaitForLaunch()
@@ -199,7 +219,9 @@ public class LauncherModel : IDisposable
         SetState(SessionState.Connecting);
         try
         {
-            await _connection.Apps.PICSGetAccessTokens(2868840, null);
+            var tokens = await _connection.Apps.PICSGetAccessTokens(2868840, null);
+            if (tokens.AppTokens.TryGetValue(2868840, out var token))
+                _connection.AppAccessToken = token;
             ConnectionResolved = true;
             OfflineMode = false;
             SetState(SessionState.LoggedIn);
@@ -220,7 +242,7 @@ public class LauncherModel : IDisposable
         }
 
         _downloader?.Dispose();
-        _downloader = new DepotDownloader(_connection, _dataDir);
+        _downloader = new DepotDownloader(_connection, _dataDir, SelectedBranch);
         _downloader.LogMessage += msg => DownloadLogReceived?.Invoke(msg);
         _downloader.ProgressChanged += p => DownloadProgressChanged?.Invoke(p);
 
@@ -229,6 +251,7 @@ public class LauncherModel : IDisposable
         try
         {
             await Task.Run(() => _downloader.DownloadAsync(_downloadCts.Token));
+            RestartRequired = true;
             DownloadCompleted?.Invoke();
         }
         catch (OperationCanceledException)
@@ -253,7 +276,7 @@ public class LauncherModel : IDisposable
                 return;
             }
 
-            var downloader = new DepotDownloader(_connection, _dataDir);
+            var downloader = new DepotDownloader(_connection, _dataDir, SelectedBranch);
             downloader.LogMessage += msg => DownloadLogReceived?.Invoke(msg);
 
             bool hasUpdate = await Task.Run(() => downloader.CheckForUpdatesAsync());
@@ -286,7 +309,7 @@ public class LauncherModel : IDisposable
             LauncherPatches.SavedRefreshToken = _credentialStore.RefreshToken;
         }
 
-        if (_launchTcs != null)
+        if (_launchTcs != null && !RestartRequired)
             _launchTcs.TrySetResult(true);
         else
         {

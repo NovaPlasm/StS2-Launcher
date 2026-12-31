@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Threading.Tasks;
 using Godot;
+using STS2Mobile.Launcher.Components;
 using STS2Mobile.Patches;
 
 namespace STS2Mobile.Launcher;
@@ -15,6 +16,8 @@ public class LauncherUI : Control
     private LauncherView _view;
     private LauncherController _controller;
     private bool _inGameMode;
+    private float _builtScale;
+    private Vector2 _viewportSize;
 
     public void Initialize()
     {
@@ -23,13 +26,13 @@ public class LauncherUI : Control
         try
         {
             var vpSize = GetViewport()?.GetVisibleRect().Size ?? new Vector2(1920, 1080);
-            SetAnchorsPreset(LayoutPreset.FullRect);
-            Size = vpSize;
-            var scale = Math.Max(vpSize.X, vpSize.Y) / 960f;
+            _viewportSize = vpSize;
+            _builtScale = ViewportFit.ScaleFor(vpSize);
+            ViewportFit.Apply(this, _builtScale, vpSize);
 
             _model = new LauncherModel(OS.GetDataDir());
             _model.InGameMode = _inGameMode;
-            _view = new LauncherView(this, scale);
+            _view = new LauncherView(this, _builtScale);
             _controller = new LauncherController(_model, _view, a => _mainThreadQueue.Enqueue(a));
 
             PatchHelper.Log($"LauncherUI initialized. Viewport={vpSize}");
@@ -68,7 +71,20 @@ public class LauncherUI : Control
             }
         }
 
+        RefitIfResized();
         _view?.UpdateKeyboardOffset();
+    }
+
+    private void RefitIfResized()
+    {
+        var vpSize = GetViewport()?.GetVisibleRect().Size ?? _viewportSize;
+        if (vpSize == _viewportSize || vpSize.X <= 0 || vpSize.Y <= 0)
+            return;
+
+        _viewportSize = vpSize;
+        ViewportFit.Apply(this, _builtScale, vpSize);
+        _view?.OnResized();
+        PatchHelper.Log($"Launcher refitted to viewport {vpSize}");
     }
 
     private void OnExitTree()

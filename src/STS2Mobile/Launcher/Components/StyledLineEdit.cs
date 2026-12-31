@@ -8,6 +8,10 @@ public class StyledLineEdit : LineEdit
     {
         PlaceholderText = placeholder;
         Secret = secret;
+        // Secret only masks the drawn text. Without the password keyboard type Android
+        // treats this as ordinary text, so keyboard apps may learn, suggest and sync it.
+        if (secret)
+            VirtualKeyboardType = VirtualKeyboardTypeEnum.Password;
         CustomMinimumSize = new Vector2(0, (int)(38 * scale));
         AddThemeFontSizeOverride("font_size", (int)(14 * scale));
         ContextMenuEnabled = true;

@@ -12,8 +12,12 @@ namespace STS2Mobile.Patches;
 public static class UiScalePatches
 {
     public static int UiScalePercent { get; private set; } = 100;
+
+    // Raised when the UI scale or the window size changes. Handlers must be idempotent.
     public static event Action UiScaleChanged;
     private static bool _uiScaleLoaded = false;
+    private static bool _watchingResize = false;
+    private static bool _resizePending = false;
 
     public static void Apply(Harmony harmony)
     {
@@ -106,6 +110,30 @@ public static class UiScalePatches
                 )
             );
         }
+    }
+
+    // Re-runs the layout patches when the window is resized, so folding or unfolding
+    // mid-run doesn't leave screens laid out for the other display.
+    public static void WatchWindowResize(Window window)
+    {
+        if (_watchingResize)
+            return;
+        _watchingResize = true;
+        window.SizeChanged += () =>
+        {
+            if (_resizePending)
+                return;
+            _resizePending = true;
+            // Deferred so the game's own resize handlers finish first.
+            Callable
+                .From(() =>
+                {
+                    _resizePending = false;
+                    PatchHelper.Log($"Window resized: viewport {window.GetVisibleRect().Size}");
+                    UiScaleChanged?.Invoke();
+                })
+                .CallDeferred();
+        };
     }
 
     public static void EnsureUiScaleLoaded()
