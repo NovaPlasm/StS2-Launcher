@@ -34,10 +34,15 @@ enum {
 // One session per Godot process. Terminal states cannot be overwritten, even by
 // a late nativeStart, a successful login or a bind in flight when nativeStop ran.
 static atomic_int status = OFF;
+static atomic_bool online = true;
 static SteamGamePipe game;
 
 __attribute__((visibility("default"))) int sts2_steam_status(void) {
     return atomic_load(&status);
+}
+
+bool sts2_steam_online(void) {
+    return atomic_load(&online);
 }
 
 static bool advance(int from, int to) {
@@ -51,7 +56,7 @@ static void finish(int reason) {
     }
 }
 
-// Single-use JNI transfer, owned by the worker once pthread_create succeeds.
+// JNI transfer, owned by the worker once pthread_create succeeds. Kept until the session ends, to reconnect.
 typedef struct {
     uint64_t steam_id;
     char *account;
@@ -75,7 +80,9 @@ typedef struct {
     void *friends;
     void *apps;
     bool connected;
-    int32_t login_result;  // Last EResult before the login completed.
+    bool dropped;  // An established connection was lost, even if it is already back.
+    int32_t login_result;  // Last EResult while not connected.
+    int64_t last_event;    // Last connection failure, in awake_ms.
     bool login_ended;      // Steam stopped trying. It also reports attempts it is still retrying.
 } Host;
 
@@ -207,21 +214,15 @@ static int log_on(Host *host, const Launch *launch) {
     // Always pass the token. It belongs to a persistent session, so the login must also say
     // "remember": Steam treats a mismatch as a one-time login and revokes the token.
     // SteamClientFiles keeps whatever the client caches out of backups and sign-outs.
-    if (sts2_steam_status() != STARTING) return STOPPED;
+    if (sts2_steam_status() <= OFF) return STOPPED;
     METHOD(host->user, USER_SET_LOGIN_INFORMATION, void (*)(void *, const char *, const char *, bool))(
             host->user, launch->account, "", true);
-    if (sts2_steam_status() != STARTING) return STOPPED;
+    if (sts2_steam_status() <= OFF) return STOPPED;
     METHOD(host->user, USER_SET_LOGIN_TOKEN, void (*)(void *, const char *, const char *))(
             host->user, launch->token, launch->account);
-    if (sts2_steam_status() != STARTING) return STOPPED;
+    if (sts2_steam_status() <= OFF) return STOPPED;
     METHOD(host->user, USER_LOG_ON, int (*)(void *, uint64_t))(host->user, launch->steam_id);
     return 0;
-}
-
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (int64_t) t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
 static void pause_ms(long ms) {
@@ -249,13 +250,19 @@ static int poll_global(Host *host) {
         switch (message.id) {
             case SERVERS_CONNECTED:
                 host->connected = true;
+                host->login_ended = false;
                 break;
             case CONNECT_FAILURE:
             case SERVERS_DISCONNECTED:
                 INFO("Steam connection callback=%d result=%d retrying=%d", message.id, result, retrying);
-                if (host->connected) return DISCONNECTED;
+                // LoggedInElsewhere, LogonSessionReplaced: do not fight the player's other device.
+                if (host->connected && (result == 6 || result == 34)) return LOGIN_RESULT - result;
                 host->login_result = result;
-                host->login_ended = !retrying;
+                // Steam reconnects by itself after losing an established connection.
+                host->login_ended = !retrying && !(host->connected && message.id == SERVERS_DISCONNECTED);
+                host->dropped = host->dropped || host->connected;
+                host->connected = false;
+                host->last_event = awake_ms();
                 break;
             case SHUTDOWN:
                 return STOPPED;
@@ -283,16 +290,16 @@ static bool transient_login_result(int32_t result) {
 }
 
 static int wait_for_login(Host *host, const Launch *launch) {
-    int64_t deadline = now_ms() + 45000, next_login = 0;
+    int64_t deadline = awake_ms() + 45000, next_login = 0;
     int retries = 0;
-    while (now_ms() < deadline) {
+    while (awake_ms() < deadline) {
         int error = poll_global(host);
         if (error) return error;
         if (host->connected && logged_on(host)) return 0;
         if (host->login_ended && !host->connected) {
             if (!transient_login_result(host->login_result) || retries == 3) break;
-            if (!next_login) next_login = now_ms() + 2000;
-            if (now_ms() >= next_login) {
+            if (!next_login) next_login = awake_ms() + 2000;
+            if (awake_ms() >= next_login) {
                 ++retries;
                 next_login = 0;
                 host->login_ended = false;
@@ -306,7 +313,39 @@ static int wait_for_login(Host *host, const Launch *launch) {
     return LOGIN_RESULT - (host->login_result > 0 ? host->login_result : 0);
 }
 
-static int connect_game(Host *host) {
+// A minimized app is frozen and loses its connection, as does a phone that changes networks.
+// Keep the session until Steam refuses the login or the player leaves.
+static int reconnect(Host *host, const Launch *launch) {
+    atomic_store(&online, false);
+    INFO("Steam connection lost; reconnecting");
+    int64_t start = awake_ms(), delay = 2000;
+    host->last_event = start;
+    // Trust the login itself if the callback that announces it never comes.
+    while (!logged_on(host) || (!host->connected && awake_ms() - start < 5000)) {
+        pause_ms(50);
+        int error = poll_global(host);
+        if (error) return error;
+        if (host->login_ended && !transient_login_result(host->login_result)) {
+            return LOGIN_RESULT - (host->login_result > 0 ? host->login_result : 0);
+        }
+        // Step in only when Steam stopped trying, or has been silent for a while.
+        if (awake_ms() - host->last_event >= (host->login_ended ? delay : 30000)) {
+            INFO("Steam login again result=%d", host->login_result);
+            host->login_ended = false;
+            host->last_event = awake_ms();
+            if (delay < 60000) delay *= 2;
+            error = log_on(host, launch);
+            if (error) return error;
+        }
+    }
+    INFO("Steam reconnected ms=%d", (int) (awake_ms() - start));
+    host->connected = true;
+    host->dropped = false;
+    atomic_store(&online, true);
+    return 0;
+}
+
+static int connect_game(Host *host, const Launch *launch) {
     if (host->apps) {
         METHOD(host->apps, APPS_REQUEST_INFO, bool (*)(void *, const uint32_t *, int))(
                 host->apps, &app_id, 1);
@@ -317,15 +356,19 @@ static int connect_game(Host *host) {
     // The compatibility pack gives the whole startup 90 seconds.
     bool ticket = false;
     int attempts = 0;
-    int64_t start = now_ms(), next_ticket = start;
-    while (now_ms() - start < 30000) {
+    int64_t start = awake_ms(), next_ticket = start;
+    while (awake_ms() - start < 30000) {
         int error = poll_global(host);
         if (error) return error;
-        if (!logged_on(host)) return DISCONNECTED;
-        if (!ticket && now_ms() >= next_ticket) {
+        if (!host->connected || !logged_on(host)) {
+            error = reconnect(host, launch);
+            if (error) return error;
+            start = next_ticket = awake_ms();
+        }
+        if (!ticket && awake_ms() >= next_ticket) {
             ticket = METHOD(host->user, USER_UPDATE_TICKET, bool (*)(void *, uint32_t, bool))(
                     host->user, app_id, false);
-            next_ticket = now_ms() + 2000;
+            next_ticket = awake_ms() + 2000;
         }
         if (!game.pipe) game.pipe = host->create_pipe();
         if (game.pipe == host->pipe) return GAME_PIPE_FAILED;
@@ -333,7 +376,7 @@ static int connect_game(Host *host) {
         if (game.pipe) game.user = host->connect_user(game.pipe);
         if (game.user) {
             game.client = host->create_interface("SteamClient017", NULL);
-            INFO("Game attached attempts=%d ms=%d", attempts, (int) (now_ms() - start));
+            INFO("Game attached attempts=%d ms=%d", attempts, (int) (awake_ms() - start));
             return game.client ? 0 : GAME_CLIENT_FAILED;
         }
         pause_ms(100);
@@ -342,7 +385,8 @@ static int connect_game(Host *host) {
     return game.pipe ? ATTACH_FAILED : GAME_PIPE_FAILED;
 }
 
-static int authorize_game(Host *host, uint64_t expected_id) {
+static int authorize_game(Host *host, const Launch *launch) {
+    uint64_t expected_id = launch->steam_id;
     void *client = game.client;
     void *user = METHOD(client, CLIENT_USER, SteamGetter)(client, game.user, game.pipe, "SteamUser019");
     void *utils = METHOD(client, CLIENT_UTILS, UtilsGetter)(client, game.pipe, "SteamUtils009");
@@ -352,12 +396,23 @@ static int authorize_game(Host *host, uint64_t expected_id) {
 
     // App data and the license list can arrive after the connection callback.
     // Requesting a ticket is NOT evidence of ownership; require the public query.
-    bool requested = false;
-    int64_t deadline = now_ms() + 10000;
-    while (now_ms() < deadline) {
+    bool requested = false, signed_on = false;
+    int64_t deadline = awake_ms() + 10000;
+    while (awake_ms() < deadline) {
         int error = poll_global(host);
         if (error) return error;
-        if (!METHOD(user, STEAM_LOGGED_ON, bool (*)(void *))(user)) return DISCONNECTED;
+        if (!host->connected || !logged_on(host)) {
+            error = reconnect(host, launch);
+            if (error) return error;
+            requested = false;
+            deadline = awake_ms() + 10000;
+        }
+        // The game's pipe can learn of a login slightly later than the global one.
+        signed_on = METHOD(user, STEAM_LOGGED_ON, bool (*)(void *))(user);
+        if (!signed_on) {
+            pause_ms(100);
+            continue;
+        }
         if (METHOD(user, STEAM_ID, uint64_t (*)(void *))(user) != expected_id ||
             METHOD(utils, STEAM_APP_ID, uint32_t (*)(void *))(utils) != app_id) return NOT_AUTHORIZED;
         if (METHOD(apps, STEAM_SUBSCRIBED_APP, bool (*)(void *, uint32_t))(apps, app_id)) return 0;
@@ -368,29 +423,40 @@ static int authorize_game(Host *host, uint64_t expected_id) {
         }
         pause_ms(100);
     }
-    return NOT_AUTHORIZED;
+    return signed_on ? NOT_AUTHORIZED : DISCONNECTED;
 }
 
-static int serve_game(Host *host) {
+static void appear_online(Host *host) {
+    // A headless login has no desktop friends UI to go online and receive lobby presence.
+    METHOD(host->friends, FRIENDS_SET_PERSONA_STATE, void (*)(void *, int))(host->friends, 1);
+}
+
+static int serve_game(Host *host, const Launch *launch) {
     if (sts2_steam_status() != STARTING) return STOPPED;
     if (sts2_bind_steam_api(&game) != 0) return GAME_API_FAILED;
     int error = poll_global(host);
     if (error) return error;
-    if (!logged_on(host)) return DISCONNECTED;
-    // A headless login has no desktop friends UI to go online and receive lobby presence.
-    METHOD(host->friends, FRIENDS_SET_PERSONA_STATE, void (*)(void *, int))(host->friends, 1);
+    if (!host->connected || !logged_on(host)) error = reconnect(host, launch);
+    if (error) return error;
+    appear_online(host);
     if (!advance(STARTING, READY)) return STOPPED;
     (void)sts2_steam_publish_presence();
 
-    int64_t next_check = now_ms() + 1000;
+    int64_t next_check = awake_ms() + 1000;
     while (sts2_steam_status() == READY) {
         pause_ms(50);
         error = poll_global(host);
         if (error) return error;
-        int64_t now = now_ms();
-        if (now >= next_check) {
-            if (!logged_on(host)) return DISCONNECTED;
-            next_check = now + 1000;
+        bool lost = host->dropped;
+        if (awake_ms() >= next_check) {
+            lost = lost || !logged_on(host);
+            next_check = awake_ms() + 1000;
+        }
+        if (lost) {
+            error = reconnect(host, launch);
+            if (error) return error;
+            appear_online(host);
+            (void)sts2_steam_publish_presence();
         }
     }
     return STOPPED;
@@ -398,17 +464,16 @@ static int serve_game(Host *host) {
 
 static void *login_worker(void *arg) {
     Launch *launch = arg;
-    uint64_t steam_id = launch->steam_id;
     Host host = {0};
     int result = prepare_client(&host, launch->lib_dir);
     if (!result) INFO("Client ready; signing in");
     if (!result) result = log_on(&host, launch);
     if (!result) result = wait_for_login(&host, launch);
-    discard_launch(launch);
     if (!result) INFO("Signed in; attaching game");
-    if (!result) result = connect_game(&host);
-    if (!result) result = authorize_game(&host, steam_id);
-    if (!result) result = serve_game(&host);
+    if (!result) result = connect_game(&host, launch);
+    if (!result) result = authorize_game(&host, launch);
+    if (!result) result = serve_game(&host, launch);
+    discard_launch(launch);
     sts2_steam_clear_presence();
     INFO("Steam session ended reason=%d", result);
     finish(result);

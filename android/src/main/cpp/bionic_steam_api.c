@@ -3,7 +3,6 @@
 #include "bionic_steam.h"
 #include <stddef.h>
 #include <string.h>
-#include <time.h>
 
 // SteamClient017, SteamUser023, SteamFriends017, SteamMatchMaking009,
 // SteamNetworkingSockets012 and SteamNetworkingUtils004. ARM64 CSteamID is a
@@ -42,12 +41,6 @@ int sts2_steam_interfaces(MultiplayerInterfaces *out) {
     return 1;
 }
 
-static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
-}
-
 enum {
     LOBBY_ENTER = 504,
     LOBBY_CREATED = 513,
@@ -65,13 +58,16 @@ static struct {
 } pending;
 static int failure, auth, relay;
 static int64_t next_check;
+// The certificate lapses with the connection. Wait for a new one before calling it a failure.
+static bool authenticated, was_online = true;
+static int64_t recover_until;
 static int callbacks_left;
 
 // After native login the certificate can still be pending. A relay ping is
 // diagnostic: a direct authenticated connection does not require a relay.
 int sts2_steam_network_status(void) {
     if (failure) return failure;
-    if (pending.handle) return 2;
+    if (pending.handle || recover_until) return 2; // Busy: the compatibility pack asks the player to wait.
     return auth == 100 ? 1 : 0;
 }
 
@@ -87,7 +83,7 @@ void SteamAPI_ManualDispatch_RunFrame(int pipe) {
     if (pipe != game.pipe) return;
     SLOT(api.client, 19, void)(api.client); // SteamClient017::RunFrame before draining the game pipe
     callbacks_left = 128;
-    int64_t now = now_ms();
+    int64_t now = awake_ms();
     if (pending.handle && now >= pending.deadline) failure = -4;
     if (now < next_check) return;
     next_check = now + 1000;
@@ -98,14 +94,28 @@ void SteamAPI_ManualDispatch_RunFrame(int pipe) {
         relay = route;
         INFO("SNS authentication=%d relay=%d", auth, relay);
     }
-    if (auth == -101 || auth == -102) failure = -3; // Failed or CannotTry
+    bool online = sts2_steam_online(), broken = auth == -101 || auth == -102; // Failed or CannotTry
+    if (!online) pending.deadline = now + 30000;
+    if (online && auth == 100) {
+        authenticated = true;
+        recover_until = 0;
+    } else if (!online || (authenticated && !recover_until)) {
+        recover_until = now + 60000;
+    }
+    if (online && recover_until && (broken || !was_online)) SLOT(api.sockets, 22, int)(api.sockets); // InitAuthentication
+    was_online = online;
+    if (recover_until && now >= recover_until) {
+        authenticated = false;
+        recover_until = 0;
+    }
+    if (broken && !recover_until) failure = -3;
 }
 
 static uint64_t begin_lobby_call(uint64_t handle, int id) {
     if (!handle) failure = -2;
     pending.handle = handle;
     pending.id = id;
-    pending.deadline = now_ms() + 30000;
+    pending.deadline = awake_ms() + 30000;
     pending.abandoned = false;
     return handle;
 }
