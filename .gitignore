@@ -1,57 +1,74 @@
-# Windows
-*.bat
-
 # Build outputs
-android/build/
-android/.gradle/
-android/.cxx/
-android/assets/dotnet_bcl/
-android/local.properties
-android/res/values-*/godot_project_name_string.xml
-android/res/values/godot_project_name_string.xml
-src/patcher/bin/
-src/patcher/obj/
-src/STS2Mobile/bin/
-src/STS2Mobile/obj/
+build/
+!doc/build/
+!doc/build/**
 
-# Large binary files
-*.tar.gz
+# Local coding agent state/docs, private changelog, and historical backups
+.agent/
+.omp/
+.pi/
+
+# Agent-only changelog and retired historical docs are kept under .agent/
+doc/changelog/
+docs/
+dist/
+out/
 *.apk
-*.so
-*.pck
-*.aar
-*.aar.bak*
-*.jar
+*.aab
+*.apks
+*.idsig
+
+# Local reproducible-build configuration
+.env
+local.properties
+
+# Local/private inputs and generated payloads/compat packs
+local-inputs/
+*.zip
+android/assets/compat_packs/*.zip
+*.7z
+*.rar
+steam-androidarm64-*.tzst
+tools/android/tests/BionicSteam.Tests/.godot/
 *.keystore
+*.jks
+*.p12
+compat-release-ed25519*.pem
 
-# Third-party sources & SDKs
-vendor/
+# Android/Gradle caches
+.gradle/
+**/.gradle/
+android/.gradle/
+android/**/build/
+android/local.properties
+android/**/local.properties
+.cxx/
+.externalNativeBuild/
 
-# FMOD logos (proprietary)
-android/assets/FMOD_LOGOS/
+# Generated/runtime game payloads
+runtime/generated/
+runtime/payload/
+**/payload_import/
+**/.payload_manifest.json
 
-# Upstream game files
-upstream/
+# IDE/OS noise
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
 
-# Python venv
-venv/
+# Pi local package install cache
+.pi/npm/node_modules/
 
-# Logs
-logs.txt
+# Heavy runtime artifacts harvested from Godot/reference launchers; generated/copied locally.
+android/assets/dotnet_bcl/
+android/assets/dotnet_mono/
+android/libs/
+android/assets/payload/
 
-# Hidden directories
-.*
-!.gitignore
+# .NET build outputs
+**/bin/
+**/obj/
 
-# IDE
-*.user
-*.suo
-
-# .NET
-*.nupkg
-patchnotes.md
-
-# Steam P2P probe build outputs
-tools/SteamP2PProbe/bin/
-tools/SteamP2PProbe/obj/
-tools/SteamP2PProbe/native/
+# Python bytecode caches
+__pycache__/

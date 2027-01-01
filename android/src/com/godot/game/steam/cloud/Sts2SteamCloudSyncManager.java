@@ -1,0 +1,788 @@
+package com.godot.game.steam.cloud;
+
+import android.content.Context;
+
+import com.godot.game.CloudSaveSession;
+import com.godot.game.R;
+import com.godot.game.steam.auth.SteamAuthStore;
+import com.godot.game.steam.auth.SteamLoginCoordinator;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+import in.dragonbra.javasteam.enums.EResult;
+
+public final class Sts2SteamCloudSyncManager {
+	public interface ProgressListener {
+		void onProgress(int percent, String message);
+	}
+
+	public static final int STS2_APP_ID = 2868840;
+
+	private final Context context;
+	private final CloudSaveSession session;
+	private final Sts2SteamCloudPathMapper mapper;
+
+	public Sts2SteamCloudSyncManager(Context context) {
+		this(new CloudSaveSession(context, CloudSaveSession.Provider.STEAM));
+	}
+
+	public Sts2SteamCloudSyncManager(CloudSaveSession session) {
+		this.session = session;
+		this.context = session.context;
+		this.mapper = new Sts2SteamCloudPathMapper(this.context);
+	}
+
+	public Status getStatus() {
+		try {
+			SteamAuthStore.AuthSnapshot auth = session.steam;
+			JSONObject manifest = readJsonQuietly(getManifestFile());
+			JSONObject baseline = readJsonQuietly(getBaselineFile());
+			return new Status(
+				auth,
+				getAccountRootDir(),
+				getProfileId(),
+				manifest == null ? 0 : manifest.optJSONArray("remote_entries") == null ? 0 : manifest.optJSONArray("remote_entries").length(),
+				baseline != null,
+				getCloudRootDir()
+			);
+		} catch (Exception exception) {
+			return new Status(session.steam, getAccountRootDir(), getProfileId(), 0, false, getCloudRootDir());
+		}
+	}
+
+	public String refreshManifest(ProgressListener listener) throws Exception {
+		report(listener, 5, context.getString(R.string.cloud_connecting));
+		try (Sts2SteamCloudClient cloud = connect()) {
+			report(listener, 35, context.getString(R.string.cloud_list));
+			List<RemoteEntry> remoteEntries = listSupportedRemoteEntries(cloud);
+			writeManifest(remoteEntries);
+			writeDiagnostics("cloud-list.tsv", buildCloudListTsv(remoteEntries));
+			SteamAuthStore.recordManifestSuccess(context, session.steam);
+			String summary = context.getString(R.string.cloud_listed, "Steam Cloud", remoteEntries.size());
+			report(listener, 100, summary);
+			return summary;
+		}
+	}
+
+	public CloudSaveSession.Review preview() throws Exception {
+		try (Sts2SteamCloudClient cloud = connect()) {
+			return review(cloud, collectLocalEntries(), listSupportedRemoteEntries(cloud), false);
+		}
+	}
+
+	private CloudSaveSession.Review review(Sts2SteamCloudClient client, List<LocalEntry> local, List<RemoteEntry> remote, boolean resolving) throws Exception {
+		return session.review(local, remote, (entry, out) -> client.downloadFile(STS2_APP_ID, entry.remotePath, out, entry.size, entry.sha1), resolving);
+	}
+
+	public String pullAll(boolean force, ProgressListener listener) throws Exception {
+		report(listener, 3, context.getString(R.string.cloud_connecting));
+		try (Sts2SteamCloudClient cloud = connect()) {
+			List<RemoteEntry> remoteEntries = listSupportedRemoteEntries(cloud);
+			if (remoteEntries.isEmpty()) {
+				if (force) session.checkApproval(collectLocalEntries(), remoteEntries);
+				writeManifest(remoteEntries);
+				return context.getString(R.string.cloud_empty_remote, "Steam Cloud");
+			}
+			List<LocalEntry> localEntriesBeforePull = collectLocalEntries();
+			Map<String, JSONObject> baseline = baselineByLocal(readJsonQuietly(getBaselineFile()));
+			session.checkApproval(localEntriesBeforePull, remoteEntries);
+			List<RemoteEntry> downloadEntries;
+			try {
+				downloadEntries = planDownloads(remoteEntries, localEntriesBeforePull, baseline, force);
+			} catch (CloudConflictException conflict) {
+				review(cloud, localEntriesBeforePull, remoteEntries, true);
+				throw conflict;
+			}
+			writeDiagnostics("pull-plan.tsv", buildPullPlanTsv(remoteEntries, downloadEntries));
+			if (downloadEntries.isEmpty()) {
+				writeManifest(remoteEntries);
+				writeBaseline(localEntriesBeforePull, remoteEntries);
+				SteamAuthStore.recordPullSuccess(context, session.steam);
+				String summary = context.getString(R.string.cloud_no_download, "Steam Cloud");
+				writeDiagnostics("pull-summary.txt", summary + "\n");
+				report(listener, 100, summary);
+				return summary;
+			}
+			File backup = createLocalBackup();
+			File staging = prepareStagingDir("pull");
+			try {
+				int total = downloadEntries.size(), completed = 0;
+				for (var downloads = downloadEntries.iterator(); downloads.hasNext();) {
+					RemoteEntry entry = downloads.next();
+					report(listener, 10 + (int)(completed * 70L / total), context.getString(R.string.cloud_downloading, ++completed, total));
+					File out = mapper.resolveLocalFile(staging, entry.localRelativePath);
+					ensureDirectory(out.getParentFile());
+					cloud.downloadFile(STS2_APP_ID, entry.remotePath, out, entry.size, entry.sha1);
+					if (!session.shouldInstall(entry, out, localEntriesBeforePull, baseline, force)) downloads.remove();
+				}
+				if (session.needsRecheck()) session.checkApproval(collectLocalEntries(), remoteEntries);
+				session.beginWrite();
+				report(listener, 85, context.getString(R.string.cloud_installing));
+				for (RemoteEntry entry : downloadEntries) {
+					File source = mapper.resolveLocalFile(staging, entry.localRelativePath);
+					File target = mapper.resolveLocalFile(getAccountRootDir(), entry.localRelativePath);
+					ensureDirectory(target.getParentFile());
+					if (!source.renameTo(target)) throw new IOException("Cannot install save: " + entry.localRelativePath);
+					if (entry.timestampMs > 0) target.setLastModified(entry.timestampMs);
+				}
+				writeManifest(remoteEntries);
+				writeBaseline(collectLocalEntries(), remoteEntries);
+				SteamAuthStore.recordPullSuccess(context, session.steam);
+				String summary = session.pullSummary(context.getString(R.string.cloud_downloaded, "Steam Cloud", downloadEntries.size()), total - downloadEntries.size());
+				writeDiagnostics("pull-summary.txt", summary + "\nBackup: " + backup.getName() + "\n");
+				report(listener, 100, summary);
+				return summary;
+			} finally {
+				deleteRecursively(staging);
+			}
+		}
+	}
+
+	public String pushLocalChanges(boolean force, ProgressListener listener) throws Exception {
+		report(listener, 3, context.getString(R.string.cloud_connecting));
+		List<LocalEntry> localEntries = collectLocalEntries();
+		session.rememberUpload(localEntries);
+		try (Sts2SteamCloudClient cloud = connect()) {
+			List<RemoteEntry> remoteEntries = listSupportedRemoteEntries(cloud);
+			JSONObject baseline = readJsonQuietly(getBaselineFile());
+			session.checkApproval(localEntries, remoteEntries);
+			List<LocalEntry> uploadEntries;
+			try {
+				uploadEntries = planUploads(localEntries, remoteEntries, baseline, force);
+			} catch (CloudConflictException conflict) {
+				review(cloud, localEntries, remoteEntries, true);
+				throw conflict;
+			}
+			validateNoDuplicateUploadPaths(uploadEntries);
+			writeDiagnostics("push-plan.tsv", buildUploadPlanTsv(uploadEntries));
+			if (uploadEntries.isEmpty()) {
+				writeManifest(remoteEntries);
+				writeBaseline(localEntries, remoteEntries);
+				return context.getString(R.string.cloud_no_upload, "Steam Cloud");
+			}
+			List<String> remotePaths = new ArrayList<>();
+			for (LocalEntry entry : uploadEntries) {
+				session.checkSave(entry.localRelativePath, entry.file);
+				remotePaths.add(entry.remotePath);
+			}
+			if (session.needsRecheck()) session.rememberUpload(collectLocalEntries());
+			session.beginWrite();
+			report(listener, 20, context.getString(R.string.cloud_push));
+			long batchId = cloud.beginUploadBatch(STS2_APP_ID, remotePaths).getBatchId();
+			int total = uploadEntries.size();
+			try {
+				for (int i = 0; i < total; i++) {
+					LocalEntry entry = uploadEntries.get(i);
+					int percent = 25 + (int)(i * 60L / total);
+					report(listener, percent, context.getString(R.string.cloud_uploading, i + 1, total));
+					if (cloud.uploadFile(STS2_APP_ID, entry.remotePath, entry.file, batchId)
+							== Sts2SteamCloudClient.UploadResult.VERIFY_DUPLICATE) {
+						report(listener, percent, context.getString(R.string.cloud_verifying));
+						verifyUploads(Collections.singletonList(entry), listSupportedRemoteEntries(cloud));
+					}
+				}
+			} catch (Exception failure) {
+				try {
+					cloud.completeUploadBatch(STS2_APP_ID, batchId, EResult.Fail);
+				} catch (Exception cleanup) {
+					failure.addSuppressed(cleanup);
+				}
+				throw failure;
+			}
+			cloud.completeUploadBatch(STS2_APP_ID, batchId, EResult.OK);
+			report(listener, 90, context.getString(R.string.cloud_verifying));
+			List<RemoteEntry> refreshedRemote = listSupportedRemoteEntries(cloud);
+			verifyUploads(uploadEntries, refreshedRemote);
+			List<LocalEntry> current = collectLocalEntries();
+			session.rememberUpload(current);
+			session.requireCurrent();
+			writeManifest(refreshedRemote);
+			writeBaseline(current, refreshedRemote);
+			SteamAuthStore.recordPushSuccess(context, session.steam);
+			String summary = context.getString(R.string.cloud_uploaded, "Steam Cloud", total);
+			writeDiagnostics("push-summary.txt", summary + "\n");
+			report(listener, 100, summary);
+			return summary;
+		}
+	}
+
+	public static final class UnverifiedUpload extends IOException {
+		UnverifiedUpload(String path) { super("Steam Cloud did not confirm upload: " + path); }
+	}
+
+	// Both lists retain account-relative path order. A missing size or a different SDK path is not proof.
+	private static void verifyUploads(List<LocalEntry> uploads, List<RemoteEntry> remote) throws UnverifiedUpload {
+		int checked = 0;
+		for (RemoteEntry actual : remote) {
+			LocalEntry expected = uploads.get(checked);
+			if (!expected.localRelativePath.equalsIgnoreCase(actual.localRelativePath)) continue;
+			if (expected.size != actual.size || !CloudSaveSession.same(expected, actual)
+					|| !normalizeRemotePathKey(expected.remotePath).equals(normalizeRemotePathKey(actual.remotePath))) break;
+			if (++checked == uploads.size()) return;
+		}
+		throw new UnverifiedUpload(uploads.get(checked).remotePath);
+	}
+
+	private Sts2SteamCloudClient connect() throws Exception {
+		session.requireCurrent();
+		Sts2SteamCloudClient client = SteamLoginCoordinator.connect(context, session.steam);
+		try {
+			session.requireCurrent();
+			return client;
+		} catch (Exception changed) {
+			client.close();
+			throw changed;
+		}
+	}
+
+	private List<RemoteEntry> listSupportedRemoteEntries(Sts2SteamCloudClient client) throws Exception {
+		List<Sts2SteamCloudClient.RemoteFileRecord> records = client.listFiles(STS2_APP_ID);
+		List<RemoteEntry> entries = new ArrayList<>();
+		Set<String> seen = new HashSet<>();
+		for (Sts2SteamCloudClient.RemoteFileRecord record : records) {
+			String local = mapper.toLocalRelativePath(record.getRemotePath());
+			if (local.isEmpty() || !seen.add(local.toLowerCase(Locale.ROOT))) {
+				continue;
+			}
+			entries.add(new RemoteEntry(record.getRemotePath(), local, record.getRawFileSize(), record.getTimestampMs(), record.getMachineName(), record.getPersistState(), record.getSha1()));
+		}
+		entries.sort((a, b) -> a.localRelativePath.compareToIgnoreCase(b.localRelativePath));
+		return entries;
+	}
+
+	private List<LocalEntry> collectLocalEntries() throws Exception {
+		List<LocalEntry> entries = new ArrayList<>();
+		File root = getAccountRootDir();
+		collectLocalEntries(root, root, entries);
+		entries.sort((a, b) -> a.localRelativePath.compareToIgnoreCase(b.localRelativePath));
+		return entries;
+	}
+
+	private void collectLocalEntries(File root, File file, List<LocalEntry> entries) throws Exception {
+		if (file == null || !file.exists()) {
+			return;
+		}
+		if (file.isDirectory()) {
+			File[] children = file.listFiles();
+			if (children != null) {
+				for (File child : children) {
+					collectLocalEntries(root, child, entries);
+				}
+			}
+			return;
+		}
+		String relative = buildRelativePath(root, file);
+		String remote = mapper.toRemotePath(relative);
+		if (remote.isEmpty()) {
+			return;
+		}
+		entries.add(new LocalEntry(relative, remote, file, file.length(), file.lastModified(), sha1(file)));
+	}
+
+	private List<RemoteEntry> planDownloads(List<RemoteEntry> remoteEntries, List<LocalEntry> localEntries, Map<String, JSONObject> baselineByLocal, boolean force) throws Exception {
+		Map<String, LocalEntry> localByLocal = new HashMap<>();
+		for (LocalEntry local : localEntries) {
+			localByLocal.put(local.localRelativePath.toLowerCase(Locale.ROOT), local);
+		}
+		List<String> conflicts = new ArrayList<>();
+		List<RemoteEntry> downloads = new ArrayList<>();
+		for (RemoteEntry remote : remoteEntries) {
+			String key = remote.localRelativePath.toLowerCase(Locale.ROOT);
+			LocalEntry local = localByLocal.get(key);
+			if (CloudSaveSession.same(local, remote)) {
+				continue;
+			}
+			JSONObject base = baselineByLocal.get(key);
+			boolean localChanged = local != null && (base == null || !local.sha1.equalsIgnoreCase(base.optString("local_sha1", "")));
+			boolean remoteChanged;
+			if (base == null) {
+				remoteChanged = true;
+			} else {
+				remoteChanged = !remote.sha1.equalsIgnoreCase(base.optString("remote_sha1", ""));
+			}
+			if (!force && localChanged) {
+				if (remoteChanged) {
+					conflicts.add(remote.localRelativePath);
+				}
+				continue;
+			}
+			downloads.add(remote);
+		}
+		if (!conflicts.isEmpty()) {
+			throw new CloudConflictException(conflicts);
+		}
+		return downloads;
+	}
+
+	private void validateNoDuplicateUploadPaths(List<LocalEntry> uploadEntries) {
+		Map<String, LocalEntry> firstByRemotePath = new HashMap<>();
+		List<String> duplicates = new ArrayList<>();
+		for (LocalEntry entry : uploadEntries) {
+			String key = normalizeRemotePathKey(entry.remotePath);
+			LocalEntry previous = firstByRemotePath.putIfAbsent(key, entry);
+			if (previous != null) {
+				duplicates.add(previous.remotePath + " <= " + previous.localRelativePath + " and " + entry.localRelativePath);
+			}
+		}
+		if (!duplicates.isEmpty()) {
+			throw new IllegalStateException(
+				"Steam Cloud upload plan contains duplicate remote path(s): "
+					+ String.join(", ", duplicates.subList(0, Math.min(8, duplicates.size())))
+			);
+		}
+	}
+
+	private static String normalizeRemotePathKey(String remotePath) {
+		return (remotePath == null ? "" : remotePath.trim().replace('\\', '/')).toLowerCase(Locale.ROOT);
+	}
+
+	private List<LocalEntry> planUploads(List<LocalEntry> localEntries, List<RemoteEntry> remoteEntries, JSONObject baseline, boolean force) throws Exception {
+		Map<String, RemoteEntry> remoteByLocal = new HashMap<>();
+		for (RemoteEntry entry : remoteEntries) {
+			remoteByLocal.put(entry.localRelativePath.toLowerCase(Locale.ROOT), entry);
+		}
+		Map<String, JSONObject> baselineByLocal = baselineByLocal(baseline);
+		List<String> conflicts = new ArrayList<>();
+		List<LocalEntry> uploads = new ArrayList<>();
+		for (LocalEntry local : localEntries) {
+			String key = local.localRelativePath.toLowerCase(Locale.ROOT);
+			RemoteEntry remote = remoteByLocal.get(key);
+			JSONObject base = baselineByLocal.get(key);
+			session.checkRetryTarget(base, remote);
+			if (CloudSaveSession.same(local, remote)) {
+				continue;
+			}
+			boolean localChanged = base == null || !local.sha1.equalsIgnoreCase(base.optString("local_sha1", ""));
+			boolean remoteChanged;
+			if (base == null) {
+				remoteChanged = remote != null && !local.sha1.equalsIgnoreCase(remote.sha1);
+			} else if (remote == null) {
+				remoteChanged = !base.optString("remote_sha1", "").isEmpty();
+			} else {
+				remoteChanged = !remote.sha1.equalsIgnoreCase(base.optString("remote_sha1", ""));
+			}
+			if (!force && localChanged && remoteChanged) {
+				conflicts.add(local.localRelativePath);
+				continue;
+			}
+			LocalEntry upload = localForRemotePath(local, remote);
+			if (force || localChanged || remote == null) {
+				uploads.add(upload);
+			}
+		}
+		if (!conflicts.isEmpty()) {
+			throw new CloudConflictException(conflicts);
+		}
+		return uploads;
+	}
+
+	private static LocalEntry localForRemotePath(LocalEntry local, RemoteEntry remote) {
+		if (local == null || remote == null || remote.remotePath.isEmpty() || remote.remotePath.equals(local.remotePath)) {
+			return local;
+		}
+		return new LocalEntry(local.localRelativePath, remote.remotePath, local.file, local.size, local.timestampMs, local.sha1);
+	}
+
+	private Map<String, JSONObject> baselineByLocal(JSONObject baseline) {
+		Map<String, JSONObject> map = new HashMap<>();
+		if (baseline == null) {
+			return map;
+		}
+		JSONArray entries = baseline.optJSONArray("entries");
+		if (entries == null) {
+			return map;
+		}
+		for (int i = 0; i < entries.length(); i++) {
+			JSONObject entry = entries.optJSONObject(i);
+			if (entry == null) {
+				continue;
+			}
+			String path = entry.optString("local_relative_path", "").toLowerCase(Locale.ROOT);
+			// Older releases persisted divergent observations. They are not a common ancestor.
+			String hash = entry.optString("local_sha1", "");
+			if (!path.isEmpty() && !hash.isEmpty() && hash.equalsIgnoreCase(entry.optString("remote_sha1", ""))) {
+				map.put(path, entry);
+			}
+		}
+		return map;
+	}
+
+	private void writeManifest(List<RemoteEntry> remoteEntries) throws Exception {
+		JSONObject root = new JSONObject();
+		root.put("schema", 1);
+		root.put("app_id", STS2_APP_ID);
+		root.put("profile_id", getProfileId());
+		root.put("account_root", getAccountRootDir().getAbsolutePath());
+		root.put("binding", session.binding);
+		root.put("fetched_at_ms", System.currentTimeMillis());
+		JSONArray array = new JSONArray();
+		for (RemoteEntry entry : remoteEntries) {
+			array.put(entry.toJson());
+		}
+		root.put("remote_entries", array);
+		writeText(getManifestFile(), root.toString(2));
+	}
+
+	private void writeBaseline(List<LocalEntry> localEntries, List<RemoteEntry> remoteEntries) throws Exception {
+		Map<String, RemoteEntry> remoteByLocal = new HashMap<>();
+		for (RemoteEntry remote : remoteEntries) {
+			remoteByLocal.put(remote.localRelativePath.toLowerCase(Locale.ROOT), remote);
+		}
+		JSONObject root = new JSONObject();
+		root.put("schema", 1);
+		root.put("app_id", STS2_APP_ID);
+		root.put("profile_id", getProfileId());
+		root.put("account_root", getAccountRootDir().getAbsolutePath());
+		root.put("binding", session.binding);
+		root.put("synced_at_ms", System.currentTimeMillis());
+		// Keep the last agreed content for files skipped by this operation, including missing files.
+		Map<String, JSONObject> agreed = baselineByLocal(readJsonQuietly(getBaselineFile()));
+		for (LocalEntry local : localEntries) {
+			RemoteEntry remote = remoteByLocal.get(local.localRelativePath.toLowerCase(Locale.ROOT));
+			if (!CloudSaveSession.same(local, remote)) {
+				continue;
+			}
+			JSONObject json = local.toJson();
+			json.put("remote_path", remote.remotePath);
+			json.put("remote_sha1", remote.sha1);
+			json.put("remote_timestamp_ms", remote.timestampMs);
+			agreed.put(local.localRelativePath.toLowerCase(Locale.ROOT), json);
+		}
+		root.put("entries", new JSONArray(agreed.values()));
+		writeText(getBaselineFile(), root.toString(2));
+	}
+
+	private File createLocalBackup() throws Exception {
+		File backupDir = new File(getCloudRootDir(), "backups");
+		ensureDirectory(backupDir);
+		String timestamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+		File zip = new File(backupDir, "sts2-steam-cloud-pull-backup-" + timestamp + ".zip");
+		File root = getAccountRootDir();
+		try (ZipOutputStream output = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(zip)))) {
+			zipRecursively(root, root, output);
+		}
+		return zip;
+	}
+
+	private void zipRecursively(File root, File file, ZipOutputStream output) throws Exception {
+		if (file == null || !file.exists()) {
+			return;
+		}
+		if (file.isDirectory()) {
+			File[] children = file.listFiles();
+			if (children != null) {
+				for (File child : children) {
+					zipRecursively(root, child, output);
+				}
+			}
+			return;
+		}
+		String relative = buildRelativePath(root, file);
+		if (relative.isEmpty()) {
+			return;
+		}
+		output.putNextEntry(new ZipEntry(relative));
+		try (InputStream input = new BufferedInputStream(new FileInputStream(file))) {
+			copy(input, output);
+		}
+		output.closeEntry();
+	}
+
+	private File prepareStagingDir(String prefix) throws IOException {
+		File dir = new File(getCloudRootDir(), prefix + "-staging-" + System.nanoTime());
+		if (!dir.mkdirs() && !dir.isDirectory()) {
+			throw new IOException("Unable to create Steam Cloud staging directory: " + dir.getAbsolutePath());
+		}
+		return dir;
+	}
+
+	private File getAccountRootDir() {
+		return session.accountRoot;
+	}
+
+	private String getProfileId() {
+		return session.profileId;
+	}
+
+	private File getCloudRootDir() {
+		File root = new File(new File(new File(context.getFilesDir(), "steam"), "cloud"), sanitizeId(getProfileId()));
+		ensureDirectory(root);
+		return root;
+	}
+
+	private File getManifestFile() {
+		return new File(getCloudRootDir(), "manifest.json");
+	}
+
+	private File getBaselineFile() {
+		return new File(getCloudRootDir(), "baseline.json");
+	}
+
+	private void writeDiagnostics(String name, String content) throws Exception {
+		File dir = new File(getCloudRootDir(), "diagnostics");
+		ensureDirectory(dir);
+		writeText(new File(dir, name), content);
+	}
+
+	private String buildCloudListTsv(List<RemoteEntry> entries) {
+		StringBuilder builder = new StringBuilder("remote_path\tsize\ttimestamp_ms\tsha1\tmachine\tlocal_path\n");
+		for (RemoteEntry entry : entries) {
+			builder.append(entry.remotePath).append('\t')
+				.append(entry.size).append('\t')
+				.append(entry.timestampMs).append('\t')
+				.append(entry.sha1).append('\t')
+				.append(entry.machineName).append('\t')
+				.append(entry.localRelativePath).append('\n');
+		}
+		return builder.toString();
+	}
+
+	private String buildPullPlanTsv(List<RemoteEntry> remoteEntries, List<RemoteEntry> downloadEntries) {
+		Set<String> downloadKeys = new HashSet<>();
+		for (RemoteEntry entry : downloadEntries) {
+			downloadKeys.add(entry.localRelativePath.toLowerCase(Locale.ROOT));
+		}
+		StringBuilder builder = new StringBuilder("action\tremote_path\tlocal_path\tsize\ttimestamp_ms\tsha1\n");
+		for (RemoteEntry entry : remoteEntries) {
+			builder.append(downloadKeys.contains(entry.localRelativePath.toLowerCase(Locale.ROOT)) ? "download" : "skip-identical")
+				.append('\t').append(entry.remotePath)
+				.append('\t').append(entry.localRelativePath)
+				.append('\t').append(entry.size)
+				.append('\t').append(entry.timestampMs)
+				.append('\t').append(entry.sha1)
+				.append('\n');
+		}
+		return builder.toString();
+	}
+
+	private String buildUploadPlanTsv(List<LocalEntry> entries) {
+		StringBuilder builder = new StringBuilder("remote_path\tlocal_path\tsize\tlast_modified_ms\tsha1\n");
+		for (LocalEntry entry : entries) {
+			builder.append(entry.remotePath).append('\t')
+				.append(entry.localRelativePath).append('\t')
+				.append(entry.size).append('\t')
+				.append(entry.timestampMs).append('\t')
+				.append(entry.sha1).append('\n');
+		}
+		return builder.toString();
+	}
+
+	private JSONObject readJsonQuietly(File file) {
+		try {
+			if (file == null || !file.isFile()) {
+				return null;
+			}
+			return session.scoped(new JSONObject(readText(file)));
+		} catch (Exception ignored) {
+			return null;
+		}
+	}
+
+	private static void report(ProgressListener listener, int percent, String message) {
+		if (listener != null) {
+			listener.onProgress(Math.max(0, Math.min(100, percent)), message == null ? "" : message);
+		}
+	}
+
+	private static String buildRelativePath(File root, File file) throws Exception {
+		String rootPath = root.getCanonicalPath();
+		String filePath = file.getCanonicalPath();
+		if (filePath.equals(rootPath)) {
+			return "";
+		}
+		if (filePath.startsWith(rootPath + File.separator)) {
+			return filePath.substring(rootPath.length() + 1).replace(File.separatorChar, '/');
+		}
+		throw new IOException("File is outside root: " + file.getAbsolutePath());
+	}
+
+	private static String sha1(File file) throws Exception {
+		MessageDigest digest = MessageDigest.getInstance("SHA-1");
+		try (InputStream input = new BufferedInputStream(new FileInputStream(file))) {
+			byte[] buffer = new byte[8192];
+			int read;
+			while ((read = input.read(buffer)) != -1) {
+				digest.update(buffer, 0, read);
+			}
+		}
+		return toHex(digest.digest());
+	}
+
+	private static String toHex(byte[] bytes) {
+		StringBuilder builder = new StringBuilder(bytes.length * 2);
+		for (byte value : bytes) {
+			builder.append(String.format(Locale.US, "%02x", value & 0xff));
+		}
+		return builder.toString();
+	}
+
+	private static String readText(File file) throws Exception {
+		try (InputStream input = new BufferedInputStream(new FileInputStream(file)); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+			copy(input, output);
+			return new String(output.toByteArray(), StandardCharsets.UTF_8);
+		}
+	}
+
+	private static void writeText(File file, String content) throws Exception {
+		File parent = file.getParentFile();
+		ensureDirectory(parent);
+		try (OutputStream output = new BufferedOutputStream(new FileOutputStream(file))) {
+			output.write(content.getBytes(StandardCharsets.UTF_8));
+		}
+	}
+
+	private static void copy(InputStream input, OutputStream output) throws IOException {
+		byte[] buffer = new byte[8192];
+		int read;
+		while ((read = input.read(buffer)) != -1) {
+			output.write(buffer, 0, read);
+		}
+	}
+
+	private static void ensureDirectory(File dir) {
+		if (dir == null || dir.isDirectory()) {
+			return;
+		}
+		if (!dir.mkdirs() && !dir.isDirectory()) {
+			throw new IllegalStateException("Unable to create directory: " + dir.getAbsolutePath());
+		}
+	}
+
+	private static void deleteRecursively(File file) {
+		if (file == null || !file.exists()) {
+			return;
+		}
+		if (file.isDirectory()) {
+			File[] children = file.listFiles();
+			if (children != null) {
+				for (File child : children) {
+					deleteRecursively(child);
+				}
+			}
+		}
+		file.delete();
+	}
+
+	private static String sanitizeId(String value) {
+		String sanitized = value == null ? "" : value.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]+", "-");
+		while (sanitized.startsWith("-") || sanitized.startsWith(".")) {
+			sanitized = sanitized.substring(1);
+		}
+		while (sanitized.endsWith("-") || sanitized.endsWith(".")) {
+			sanitized = sanitized.substring(0, sanitized.length() - 1);
+		}
+		return sanitized.isEmpty() ? "global" : sanitized;
+	}
+
+	private static final class RemoteEntry extends CloudSaveSession.Entry {
+		final String remotePath;
+		final String machineName;
+		final String persistState;
+
+		RemoteEntry(String remotePath, String localRelativePath, long size, long timestampMs, String machineName, String persistState, String sha1) {
+			super(localRelativePath, size, timestampMs, sha1);
+			this.remotePath = remotePath;
+			this.machineName = machineName;
+			this.persistState = persistState;
+		}
+
+		JSONObject toJson() throws Exception {
+			return new JSONObject()
+				.put("remote_path", remotePath)
+				.put("local_relative_path", localRelativePath)
+				.put("size", size)
+				.put("timestamp_ms", timestampMs)
+				.put("machine_name", machineName)
+				.put("persist_state", persistState)
+				.put("sha1", sha1);
+		}
+	}
+
+	private static final class LocalEntry extends CloudSaveSession.Entry {
+		final String remotePath;
+		final File file;
+
+		LocalEntry(String localRelativePath, String remotePath, File file, long size, long lastModifiedMs, String sha1) {
+			super(localRelativePath, size, lastModifiedMs, sha1);
+			this.remotePath = remotePath;
+			this.file = file;
+		}
+
+		JSONObject toJson() throws Exception {
+			return new JSONObject()
+				.put("local_relative_path", localRelativePath)
+				.put("remote_path", remotePath)
+				.put("size", size)
+				.put("last_modified_ms", timestampMs)
+				.put("local_sha1", sha1);
+		}
+	}
+
+	public static final class CloudConflictException extends Exception {
+		private final List<String> conflicts;
+
+		CloudConflictException(List<String> conflicts) {
+			super("Steam Cloud conflict(s): " + summarizeConflicts(conflicts) + ". Choose whether to keep local files or Steam Cloud files.");
+			this.conflicts = new ArrayList<>(conflicts == null ? new ArrayList<>() : conflicts);
+		}
+
+		public List<String> getConflicts() {
+			return new ArrayList<>(conflicts);
+		}
+
+		private static String summarizeConflicts(List<String> conflicts) {
+			if (conflicts == null || conflicts.isEmpty()) {
+				return "<unknown>";
+			}
+			int count = Math.min(8, conflicts.size());
+			String summary = String.join(", ", conflicts.subList(0, count));
+			if (conflicts.size() > count) {
+				summary += ", … +" + (conflicts.size() - count);
+			}
+			return summary;
+		}
+	}
+
+	public static final class Status {
+		public final SteamAuthStore.AuthSnapshot auth;
+		public final File accountRoot;
+		public final String profileId;
+		public final int remoteFileCount;
+		public final boolean hasBaseline;
+		public final File cloudRoot;
+
+		Status(SteamAuthStore.AuthSnapshot auth, File accountRoot, String profileId, int remoteFileCount, boolean hasBaseline, File cloudRoot) {
+			this.auth = auth;
+			this.accountRoot = accountRoot;
+			this.profileId = profileId == null ? "" : profileId;
+			this.remoteFileCount = remoteFileCount;
+			this.hasBaseline = hasBaseline;
+			this.cloudRoot = cloudRoot;
+		}
+	}
+}
