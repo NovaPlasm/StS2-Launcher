@@ -50,3 +50,8 @@ logs.txt
 # .NET
 *.nupkg
 patchnotes.md
+
+# Steam P2P probe build outputs
+tools/SteamP2PProbe/bin/
+tools/SteamP2PProbe/obj/
+tools/SteamP2PProbe/native/
