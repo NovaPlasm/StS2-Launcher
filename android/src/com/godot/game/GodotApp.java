@@ -1062,13 +1062,20 @@ public class GodotApp extends GodotActivity {
 		return true;
 	}
 
+	// exit() runs the shutdown code of Valve's client while its threads are still working, which could
+	// log off and cost the saved login. A killed process only drops the connection.
+	private void exitProcess() {
+		if (bionicSteam != null) android.os.Process.killProcess(android.os.Process.myPid());
+		Runtime.getRuntime().exit(0);
+	}
+
 	private void restartToSettingsAndExitProcess() {
 		try {
 			Log.i("GODOT", "[AndroidRestart] Restarting to GameSettingsActivity and exiting process to clear Godot/Mono/NativeDetour state.");
 			Intent intent = new Intent(this, GameSettingsActivity.class);
 			intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
 			startActivity(intent);
-			Runtime.getRuntime().exit(0);
+			exitProcess();
 		} catch (Exception exception) {
 			Log.e("GODOT", "[AndroidRestart] Failed to restart to GameSettingsActivity.", exception);
 		}
@@ -1080,7 +1087,7 @@ public class GodotApp extends GodotActivity {
 			Intent intent = new Intent(this, GodotApp.class);
 			intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
 			startActivity(intent);
-			Runtime.getRuntime().exit(0);
+			exitProcess();
 		} catch (Exception exception) {
 			Log.e("GODOT", "[AndroidRestart] Failed to restart GodotApp.", exception);
 		}

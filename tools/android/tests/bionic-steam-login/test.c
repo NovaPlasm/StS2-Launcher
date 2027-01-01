@@ -39,9 +39,11 @@ static void fake_information(void *self, const char *account, const char *passwo
     (void) self;
     assert(!strcmp(account, "fixture") && !*password && remember);
 }
+static int tokens;
 static void fake_token(void *self, const char *token, const char *account) {
     (void) self;
     assert(!strcmp(token, "fixture-token") && !strcmp(account, "fixture"));
+    ++tokens;
 }
 // Each login reports next_result, then later ones connect.
 static int fake_log_on(void *self, uint64_t id) {
@@ -52,6 +54,15 @@ static int fake_log_on(void *self, uint64_t id) {
     else post(SERVERS_CONNECTED, 0, false);
     next_result = 0;
     return 0;
+}
+static bool saved_session;  // The client has one, and the next login uses it.
+static int saved_uses;
+static bool fake_has_saved(void *self, const char *account) { (void) self; assert(!strcmp(account, "fixture")); return saved_session; }
+static bool fake_use_saved(void *self, const char *account, bool remember) {
+    (void) self;
+    assert(saved_session && remember && !strcmp(account, "fixture"));
+    ++saved_uses;
+    return true;
 }
 static void free_nothing(int32_t pipe) { (void) pipe; }
 static int32_t fake_pipe(void) { return ++pipes > pipe_after ? 2 : 0; }
@@ -78,6 +89,10 @@ static Host reset(void) {
     queued = taken = logins = next_result = tickets = attaches = pipes = ticket_after = attach_after = pipe_after = 0;
     signed_in = true;
     needs_ticket = false;
+    saved_session = false;
+    saved_uses = tokens = 0;
+    methods[USER_HAS_CACHED_CREDENTIALS] = fake_has_saved;
+    methods[USER_USE_CACHED_CREDENTIALS] = fake_use_saved;
     blind_checks = published = personas = 0;
     atomic_store(&online, true);
     methods[FRIENDS_SET_PERSONA_STATE] = fake_persona;
@@ -138,6 +153,14 @@ static void test_reconnect(const Launch *launch) {
     assert(play_session(host, launch, 4000) == READY);
     assert(logins == 1 && personas == 2 && sts2_steam_online());
 
+    // By then the client has a saved session: reconnect with it.
+    host = reset();
+    saved_session = true;
+    post(SERVERS_DISCONNECTED, 3, false);
+    post(CONNECT_FAILURE, 3, false);
+    blind_checks = 20;
+    assert(play_session(host, launch, 4000) == READY && saved_uses == 1 && tokens == 0);
+
     // Steam refuses the login, or another device took over the session: stop and say why.
     host = reset();
     post(SERVERS_DISCONNECTED, 3, false);
@@ -178,6 +201,34 @@ int main(void) {
     host = reset();
     next_result = 48;
     assert(log_on(&host, &launch) == 0 && wait_for_login(&host, &launch) == 0 && logins == 2);
+
+    // From the second start on, the client's own session is used and the token stays untouched.
+    host = reset();
+    saved_session = true;
+    assert(log_on(&host, &launch) == 0 && wait_for_login(&host, &launch) == 0);
+    assert(logins == 1 && saved_uses == 1 && tokens == 0);
+
+    // Steam refuses the saved session: one try with the token.
+    host = reset();
+    saved_session = true;
+    next_result = 15;
+    assert(log_on(&host, &launch) == 0 && wait_for_login(&host, &launch) == 0);
+    assert(logins == 2 && saved_uses == 1 && tokens == 1);
+
+    // It refuses both: stop.
+    host = reset();
+    saved_session = true;
+    next_result = 15;
+    assert(log_on(&host, &launch) == 0);
+    next_result = 15;
+    assert(wait_for_login(&host, &launch) == -215 && logins == 2 && tokens == 1);
+
+    // A network failure says nothing about the saved session.
+    host = reset();
+    saved_session = true;
+    next_result = 3;
+    assert(log_on(&host, &launch) == 0 && wait_for_login(&host, &launch) == 0);
+    assert(logins == 2 && saved_uses == 2 && tokens == 0);
 
     // A refused login is never repeated, and its reason reaches the player.
     host = reset();

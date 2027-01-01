@@ -80,6 +80,8 @@ typedef struct {
     void *friends;
     void *apps;
     bool connected;
+    bool cached;         // This login uses the session that the client saved.
+    bool cache_refused;  // Use the launcher's token instead.
     bool dropped;  // An established connection was lost, even if it is already back.
     int32_t login_result;  // Last EResult while not connected.
     int64_t last_event;    // Last connection failure, in awake_ms.
@@ -96,6 +98,7 @@ enum {
     // CLIENTENGINE_INTERFACE_VERSION005 and its private interfaces, 20260709 only.
     ENGINE_USER = 8, ENGINE_FRIENDS = 13, ENGINE_APPS = 17,
     USER_LOG_ON = 1, USER_LOGGED_ON = 4,
+    USER_HAS_CACHED_CREDENTIALS = 49, USER_USE_CACHED_CREDENTIALS = 50,
     USER_SET_LOGIN_INFORMATION = 54, USER_SET_LOGIN_TOKEN = 56, USER_UPDATE_TICKET = 69,
     FRIENDS_SET_PERSONA_STATE = 5, APPS_REQUEST_INFO = 7,
     // Public SDK: SteamClient017, SteamUser019, SteamUtils009 and ISteamApps008.
@@ -211,7 +214,21 @@ static int prepare_client(Host *host, const char *dir) {
 }
 
 static int log_on(Host *host, const Launch *launch) {
-    // Always pass the token. It belongs to a persistent session, so the login must also say
+    // The launcher's token is only for the first login. The client then saves a session of its own, and
+    // Steam can refuse the same token on the next start (AccessDenied). GameNative and steamclient-android
+    // do the same.
+    if (sts2_steam_status() <= OFF) return STOPPED;
+    host->cached = !host->cache_refused &&
+            METHOD(host->user, USER_HAS_CACHED_CREDENTIALS, bool (*)(void *, const char *))(host->user, launch->account);
+    INFO("Steam login saved_session=%d", host->cached);
+    if (host->cached) {
+        METHOD(host->user, USER_USE_CACHED_CREDENTIALS, bool (*)(void *, const char *, bool))(
+                host->user, launch->account, true);
+        if (sts2_steam_status() <= OFF) return STOPPED;
+        METHOD(host->user, USER_LOG_ON, int (*)(void *, uint64_t))(host->user, launch->steam_id);
+        return 0;
+    }
+    // The token belongs to a persistent session, so the login must also say
     // "remember": Steam treats a mismatch as a one-time login and revokes the token.
     // SteamClientFiles keeps whatever the client caches out of backups and sign-outs.
     if (sts2_steam_status() <= OFF) return STOPPED;
@@ -289,6 +306,17 @@ static bool transient_login_result(int32_t result) {
     }
 }
 
+// A refused saved session, say after the player signed out of all devices, is worth one try with the token.
+static bool fall_back_to_token(Host *host) {
+    if (!host->cached || transient_login_result(host->login_result)) return false;
+    INFO("Steam refused the saved session result=%d", host->login_result);
+    host->cache_refused = true;
+    host->login_ended = false;
+    host->login_result = 0;
+    host->last_event = awake_ms();
+    return true;
+}
+
 static int wait_for_login(Host *host, const Launch *launch) {
     int64_t deadline = awake_ms() + 45000, next_login = 0;
     int retries = 0;
@@ -297,6 +325,12 @@ static int wait_for_login(Host *host, const Launch *launch) {
         if (error) return error;
         if (host->connected && logged_on(host)) return 0;
         if (host->login_ended && !host->connected) {
+            if (fall_back_to_token(host)) {
+                error = log_on(host, launch);
+                if (error) return error;
+                deadline = awake_ms() + 45000;
+                continue;
+            }
             if (!transient_login_result(host->login_result) || retries == 3) break;
             if (!next_login) next_login = awake_ms() + 2000;
             if (awake_ms() >= next_login) {
@@ -325,6 +359,11 @@ static int reconnect(Host *host, const Launch *launch) {
         pause_ms(50);
         int error = poll_global(host);
         if (error) return error;
+        if (host->login_ended && fall_back_to_token(host)) {
+            error = log_on(host, launch);
+            if (error) return error;
+            continue;
+        }
         if (host->login_ended && !transient_login_result(host->login_result)) {
             return LOGIN_RESULT - (host->login_result > 0 ? host->login_result : 0);
         }
