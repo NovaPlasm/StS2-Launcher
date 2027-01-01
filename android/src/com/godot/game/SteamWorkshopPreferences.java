@@ -80,7 +80,7 @@ public final class SteamWorkshopPreferences {
 	}
 
 	public static boolean isDirectAccessEnabled(Context context) {
-		return preferences(context).getBoolean(KEY_DIRECT_ACCESS_ENABLED, true);
+		return preferences(context).getBoolean(KEY_DIRECT_ACCESS_ENABLED, false);
 	}
 
 	public static void setDirectAccessEnabled(Context context, boolean enabled) {

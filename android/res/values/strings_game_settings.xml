@@ -1203,8 +1203,6 @@
     <string name="author_link_github">GitHub</string>
     <string name="steam_link_title">Steam page</string>
     <string name="steam_link_desc">Before playing this mobile port, please purchase and support the official desktop version on Steam!</string>
-    <string name="download_link_title">Game download</string>
-    <string name="download_link_desc">Open the Quark share for the game package.</string>
     <string name="issue_feedback_title">Issue feedback</string>
     <string name="issue_feedback_desc">Open GitHub to create a new launcher issue.</string>
     <string name="update_check_title">Check for launcher updates</string>
@@ -1314,7 +1312,6 @@
     <string name="version_manager_selected_badge">Selected</string>
     <string name="version_manager_import_short">Import</string>
     <string name="version_manager_install_bundled_short">Install bundled</string>
-    <string name="version_manager_cloud_share">Drive</string>
     <string name="version_manager_profile_list_subtitle">Saves: %1$s · Compat: %2$s</string>
     <string name="version_manager_payload_list_subtitle">Size: %1$s · Files: %2$d</string>
     <string name="version_manager_compat_list_subtitle">Version: %1$s</string>

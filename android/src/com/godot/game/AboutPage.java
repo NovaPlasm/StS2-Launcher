@@ -18,7 +18,6 @@ import java.util.List;
 public final class AboutPage {
 	private static final String AUTHOR_BILIBILI_URL = "https://space.bilibili.com/116375500";
 	private static final String LAUNCHER_NEW_ISSUE_URL = ExtraSettingsUpdateChecker.REPOSITORY_URL + "/issues/new";
-	private static final String GAME_DOWNLOAD_URL = ExtraSettingsUpdateChecker.GAME_DOWNLOAD_URL;
 	private static final String STEAM_URL = "https://store.steampowered.com/app/2868840/Slay_the_Spire_2/";
 	private static final String SLAY_AMETHYST_URL = "https://github.com/ModinMobileSTS/SlayTheAmethystModded";
 	private static final String QUICK_RESTART_URL = "https://github.com/freude916/sts2-quickRestart";
@@ -52,7 +51,7 @@ public final class AboutPage {
 		root.addView(ExtraSettingsUi.title(context, R.string.tab_about));
 
 		addResponsiveCards(root, authorCard(), linkCard(R.drawable.ic_desktop_windows_24, R.string.steam_link_title, R.string.steam_link_desc, STEAM_URL));
-		addResponsiveCards(root, linkCard(R.drawable.ic_download_24, R.string.download_link_title, R.string.download_link_desc, GAME_DOWNLOAD_URL), linkCard(R.drawable.ic_error_outline_24, R.string.issue_feedback_title, R.string.issue_feedback_desc, LAUNCHER_NEW_ISSUE_URL));
+		ExtraSettingsUi.addCardSpacing(root, linkCard(R.drawable.ic_error_outline_24, R.string.issue_feedback_title, R.string.issue_feedback_desc, LAUNCHER_NEW_ISSUE_URL));
 		ExtraSettingsUi.addCardSpacing(root, updateCheckCard());
 		ExtraSettingsUi.addCardSpacing(root, contributorsCard());
 		ExtraSettingsUi.addCardSpacing(root, friendHeader());

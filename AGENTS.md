@@ -5,6 +5,8 @@
 
 > **反膨胀硬规则（必守）**：本文件只保留全局红线、架构概览、高频命令与路由表，**严禁**把单个功能的实现细节、UI 像素参数、长段防回退说明或逐项回归清单直接追加到本文件（目标体积保持在 **15 KB 以内**，避免被代理上下文截断）。新增或变更模块级工程不变量、版本备忘与回归入口时，请写入下方路由表对应的 `doc/agent/*.md`；用户可见说明同步到 `README.md` / `doc/`；每次修改流水写入不提交的 `.agent/agent-docs/changelog/`。
 
+> **本仓库是 fork**（`NovaPlasm/StS2-Launcher`，合并自 `ModinMobileSTS/Sts2MobileLauncher`）：上游的网盘内测、发行与“完成即提交”流程在此不适用，以用户指示为准。Steam 凭据只能发往 Steam 主机，合并上游时不得回退，差异见 `README.md` 的 “Differences in this fork”。
+
 ## 0. 全局红线
 
 - **工程边界**：本仓库是 **Slay the Spire 2 Android 重构移植/启动器工程**，不是完整游戏源码仓库。**严禁提交**用户游戏 zip、解压后的完整 payload、original/reference DLL、大型 Godot/Mono runtime、keystore、兼容包 Ed25519 私钥、账号 token、商业游戏资源或 `.env` / `local.properties` / `.agent/`。

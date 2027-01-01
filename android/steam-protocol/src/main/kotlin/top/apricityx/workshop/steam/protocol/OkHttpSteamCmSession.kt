@@ -196,6 +196,12 @@ class OkHttpSteamCmSession(
     }
 
     private suspend fun connectSingleServer(server: CmServer) {
+        // Whoever answers here can receive the refresh token, so the host must be Steam's,
+        // whichever route the server list came through.
+        if (!cmAuthority.matches(server.endpoint.lowercase()) ||
+            server.websocketUri != SteamPacketCodec.buildWebSocketUri(server.endpoint)) {
+            throw SteamProtocolException("Refused a Steam CM address outside Steam's own hosts")
+        }
         val deferred = CompletableDeferred<Unit>()
         val request = Request.Builder().url(server.websocketUri).build()
         val login = login

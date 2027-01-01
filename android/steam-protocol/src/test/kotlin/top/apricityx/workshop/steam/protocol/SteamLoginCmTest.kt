@@ -153,6 +153,33 @@ class SteamLoginCmTest {
         }
     }
 
+    // Workshop sessions take a plain server list, which a relay could once have supplied.
+    @Test fun savedLoginIsNeverSentToAServerOutsideSteam() = runBlocking {
+        val account = SteamAccountSession("fixture", 76561197960265771L, "fixture-token")
+        val hostile = listOf(
+            CmServer("evil.invalid:443", "websockets"),
+            CmServer("cmp1-test.steamserver.net.evil.invalid:443", "websockets"),
+            CmServer("evil.invalid/#cmp1-test.steamserver.net:443", "websockets"),
+            CmServer("steamstore.rmbgame.net:443", "websockets"),
+            CmServer(primary.endpoint, "websockets", "wss://evil.invalid/cmsocket/"),
+        )
+        for (server in hostile) {
+            val wire = Wire(this, Outcome.SILENT)
+            OkHttpSteamCmSession(wire, connectBudgetMs = 50L).use { session ->
+                assertFailsWith<SteamProtocolException> { session.connectWithRefreshToken(listOf(server), account) }
+                assertEquals(0, wire.opened, server.toString())
+                assertEquals(emptyList(), wire.sent)
+            }
+        }
+        // A bad entry is skipped; Steam's own host still gets the login.
+        val wire = Wire(this, Outcome.SILENT)
+        OkHttpSteamCmSession(wire, connectBudgetMs = 50L).use { session ->
+            assertFailsWith<SocketTimeoutException> { session.connectWithRefreshToken(hostile + primary, account) }
+            assertEquals(listOf(primary.endpoint), wire.endpoints)
+            assertEquals(1, wire.sent.size)
+        }
+    }
+
     @Test fun failedOrOldNetworkRoutesNeverBecomeFallbacks() = runBlocking {
         var network = SteamLoginRoutes()
         val policy = SteamLoginCm({ network }, { dials++ }, { now })

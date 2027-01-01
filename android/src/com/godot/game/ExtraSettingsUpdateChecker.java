@@ -17,8 +17,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class ExtraSettingsUpdateChecker {
-	public static final String GAME_DOWNLOAD_URL = "https://pan.quark.cn/s/9e8dcfd284cb";
-	static final String REPOSITORY = "ModinMobileSTS/Sts2MobileLauncher";
+	static final String REPOSITORY = "NovaPlasm/StS2-Launcher";
+	static final String UPSTREAM_REPOSITORY = "ModinMobileSTS/Sts2MobileLauncher";
 	static final String REPOSITORY_URL = "https://github.com/" + REPOSITORY;
 	static final String USER_AGENT = "Sts2MobileLauncher/" + BuildConfig.VERSION_NAME + " Android";
 	public static final String RELEASES_URL = REPOSITORY_URL + "/releases";

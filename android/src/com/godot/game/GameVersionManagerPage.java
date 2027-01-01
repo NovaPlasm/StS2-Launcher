@@ -237,11 +237,8 @@ public final class GameVersionManagerPage {
 		importZip.setOnClickListener(v -> actions.requestImportGamePayload());
 		MaterialButton steam = neutralButton(context.getString(R.string.steam_account_title), R.drawable.ic_download_24);
 		steam.setOnClickListener(v -> actions.openSteamAccount());
-		MaterialButton cloud = neutralButton(context.getString(R.string.version_manager_cloud_share), R.drawable.ic_cloud_sync_24);
-		cloud.setOnClickListener(v -> actions.openUrl(ExtraSettingsUpdateChecker.GAME_DOWNLOAD_URL));
 		actionsRow.addView(importZip, weightedButtonParams(0));
 		actionsRow.addView(steam, weightedButtonParams(8));
-		actionsRow.addView(cloud, weightedButtonParams(8));
 		ExtraSettingsUi.addSmallSpacing(content, actionsRow);
 
 		if (payloadManager.hasBundledPayload() && !payloadStatus.ready) {

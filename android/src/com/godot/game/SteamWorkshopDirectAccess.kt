@@ -37,6 +37,7 @@ internal enum class WorkshopPreferredRoute {
 internal object SteamWorkshopDirectAccess {
     private const val TAG = "STS2WorkshopDirect"
     private const val MAX_REDIRECTS = 10
+    private val SERVER_DIRECTORIES = listOf("ISteamDirectory", "IContentServerDirectoryService")
     private const val HTTP_METHOD_GET = "GET"
     private const val HTTP_METHOD_HEAD = "HEAD"
     private const val HTTP_TEMP_REDIRECT = 307
@@ -164,7 +165,7 @@ internal object SteamWorkshopDirectAccess {
         override fun intercept(chain: Interceptor.Chain): Response {
             val request = chain.request()
             if (request.tag(SteamContentRequest::class.java) != null || request.header("Authorization") != null ||
-                request.header("Cookie") != null) return chain.proceed(request)
+                request.header("Cookie") != null || isServerDirectory(request.url)) return chain.proceed(request)
             val routeName = routeForLogicalHost(request.url.host)?.name
             if (mode == WorkshopHttpRouteMode.ORIGINAL_ONLY || routeName == null) {
                 return chain.proceed(request)
@@ -337,6 +338,10 @@ internal object SteamWorkshopDirectAccess {
             listOf(WorkshopHttpRouteMode.ORIGINAL_ONLY, WorkshopHttpRouteMode.DIRECT_ONLY)
         } else listOf(WorkshopHttpRouteMode.DIRECT_ONLY, WorkshopHttpRouteMode.ORIGINAL_ONLY)
     }
+
+    /** These lists decide which servers receive the refresh token and depot tokens. */
+    private fun isServerDirectory(url: HttpUrl): Boolean = url.host == "api.steampowered.com" &&
+        url.pathSegments.any { segment -> SERVER_DIRECTORIES.any { it.equals(segment, ignoreCase = true) } }
 
     private fun routeForLogicalHost(host: String): RouteProfile? {
         val normalized = host.lowercase()

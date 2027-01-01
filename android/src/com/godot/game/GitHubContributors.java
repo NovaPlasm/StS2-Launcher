@@ -33,7 +33,7 @@ final class GitHubContributors {
 	private final Handler main = new Handler(Looper.getMainLooper());
 	private final Call.Factory transport;
 	private final Repository[] repositories = {
-		new Repository(ExtraSettingsUpdateChecker.REPOSITORY),
+		new Repository(ExtraSettingsUpdateChecker.UPSTREAM_REPOSITORY),
 		new Repository(CompatPackReleaseTrust.REPOSITORY)
 	};
 

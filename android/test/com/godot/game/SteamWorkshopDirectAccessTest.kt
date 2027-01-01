@@ -223,6 +223,27 @@ class SteamWorkshopDirectAccessTest {
         }
     }
 
+    @Test fun steamServerListsNeverUseCompatibilityRelay() {
+        LocalPeer(Reply(), Reply(), Reply()).use { peer ->
+            val dns = LoopbackDns()
+            val client = client(dns)
+            val paths = listOf(
+                "ISteamDirectory/GetCMListForConnect/v1/",
+                "IContentServerDirectoryService/GetServersForSteamPipe/v1/",
+                "ISteamRemoteStorage/GetPublishedFileDetails/v1/",
+            )
+            for (path in paths) {
+                client.newCall(Request.Builder().url("http://$API_HOST:${peer.port}/$path").build()).execute().close()
+            }
+            // The last one is public Workshop data, which may still use the relay when it is turned on.
+            assertEquals(listOf(API_HOST, API_HOST, API_FORWARD_HOST), dns.lookups.toList())
+        }
+    }
+
+    @Test fun compatibilityRelayIsOffUntilTheUserTurnsItOn() {
+        assertFalse(SteamWorkshopPreferences.isDirectAccessEnabled(RuntimeEnvironment.getApplication()))
+    }
+
     @Test fun compatibilityRedirectsPreserveLogicalUrlHostMethodBodyAndResponse() {
         LocalPeer { port ->
             listOf(
@@ -381,7 +402,7 @@ class SteamWorkshopDirectAccessTest {
         val lookups = CopyOnWriteArrayList<String>()
 
         override fun lookup(hostname: String): List<InetAddress> {
-            check(hostname == LOGICAL_HOST || hostname == FORWARD_HOST) { "Unexpected test DNS host: $hostname" }
+            check(hostname in setOf(LOGICAL_HOST, FORWARD_HOST, API_HOST, API_FORWARD_HOST)) { "Unexpected test DNS host: $hostname" }
             lookups.add(hostname)
             return listOf(LOOPBACK)
         }
@@ -528,6 +549,8 @@ class SteamWorkshopDirectAccessTest {
         private const val WAIT_SECONDS = 5L
         private const val LOGICAL_HOST = "images.steamusercontent.com"
         private const val FORWARD_HOST = "steamcommunity.rmbgame.net"
+        private const val API_HOST = "api.steampowered.com"
+        private const val API_FORWARD_HOST = "steamstore.rmbgame.net"
         private val LOOPBACK = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
 
         private fun await(latch: CountDownLatch, message: String) {

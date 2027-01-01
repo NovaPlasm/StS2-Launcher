@@ -1202,8 +1202,6 @@
     <string name="author_link_github">GitHub</string>
     <string name="steam_link_title">Steam頁面</string>
     <string name="steam_link_desc">遊玩此移植版前請務必先購買支援Steam上的官方桌面版本！</string>
-    <string name="download_link_title">遊戲下載</string>
-    <string name="download_link_desc">開啟夸克網盤遊戲本體分享。</string>
     <string name="issue_feedback_title">問題回報</string>
     <string name="issue_feedback_desc">開啟 GitHub，新建啟動器 Issue。</string>
     <string name="update_check_title">檢查啟動器更新</string>
@@ -1313,7 +1311,6 @@
     <string name="version_manager_selected_badge">已選</string>
     <string name="version_manager_import_short">匯入</string>
     <string name="version_manager_install_bundled_short">安裝內建</string>
-    <string name="version_manager_cloud_share">網盤</string>
     <string name="version_manager_profile_list_subtitle">存檔：%1$s · 相容：%2$s</string>
     <string name="version_manager_payload_list_subtitle">大小：%1$s · 檔案：%2$d 個</string>
     <string name="version_manager_compat_list_subtitle">版本：%1$s</string>

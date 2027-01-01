@@ -16,6 +16,8 @@
 
 | 名称 | URL | 本仓库用途 | 上游许可/注意事项 |
 | --- | --- | --- | --- |
+| StS2-Launcher | <https://github.com/Ekyso/StS2-Launcher> | This fork's original upstream; its history is kept in this repository. | MIT License, Copyright (c) 2026 Eky. |
+| Sts2MobileLauncher | <https://github.com/ModinMobileSTS/Sts2MobileLauncher> | Merged at `78b2fea`; the app is based on it. | MIT License, Copyright (c) 2026 Sts2MobileLauncher contributors. |
 | SlayTheAmethystModded | <https://github.com/ModinMobileSTS/SlayTheAmethystModded> | Steam 登录、SteamPipe 下载、Steam Cloud 相关实现与设计参考；`android/steam-protocol/`、`android/steam-content/` 的协议/下载代码从该项目思路与源码改编。默认关闭的鼠标悬浮按钮参考其圆形、拖动、闲置淡出及左右键指示设计；本仓库三态输入逻辑和 Canvas 图标独立实现，未复制该按钮源码或图标资源。 | 顶层许可未检测到标准 SPDX；上游包含 `NOTICE` 与第三方许可证摘要。保留署名，发布前确认改编源码授权。 |
 | WorkshopAndroidDownloader | <https://github.com/Apricityx/WorkshopAndroidDownloader> | Android Steam Workshop 浏览、下载、UGC manifest/chunk 下载与已下载条目更新记录流程参考；本仓库新增的 Workshop 页面、`SteamPublishedFileClient` 与 `android/steam-content/.../workshop/` 相关实现参考/裁剪自该项目。 | 顶层许可未检测到标准 SPDX。保留署名，发布前确认改编源码授权。 |
 | Android Open Source Project | [Android tombstone.proto](https://android.googlesource.com/platform/system/core/+/refs/heads/main/debuggerd/proto/tombstone.proto) | 对照公开协议字段读取 Android 12+ 原生崩溃栈，不打包系统源码或生成类。 | [AOSP 许可说明](https://source.android.com/docs/setup/about/licenses)。 |

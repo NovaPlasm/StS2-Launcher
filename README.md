@@ -99,7 +99,7 @@ Expand **About → Contributors** to fetch the launcher and compatibility pack c
 [Compatibility pack v0.8.5](https://github.com/ModinMobileSTS/sts2-android-compat/releases/tag/v0.8.5) fixes incorrect plural forms in card and relic text on CoreCLR and uncovered edges on Ancient event backgrounds at low Game Scale. If the device cannot start both combat warmup threads, the game now uses one or skips warmup. Exit the game, refresh **Online Updates**, install the pack and relaunch. No APK reinstall or game reimport is needed.
 
 **The core architecture consists of three layers:**
-1. **Android Launcher Shell (`android/`):** Handles game data importing, Steam login and game downloading, Steam Workshop public browsing, direct ID/URL opening, and download tracking with default compatible-access routing for networks where Steam Community/API or SteamPipe CDN direct connections time out, local save snapshots, Steam Cloud/WebDAV save syncing, and local file/MOD management. Once everything is ready, it boots up the Godot game process.
+1. **Android Launcher Shell (`android/`):** Handles game data importing, Steam login and game downloading, Steam Workshop public browsing, direct ID/URL opening, and download tracking with optional (off by default in this fork) compatible-access routing for networks where Steam Community/API or SteamPipe CDN direct connections time out, local save snapshots, Steam Cloud/WebDAV save syncing, and local file/MOD management. Once everything is ready, it boots up the Godot game process.
 The launcher utility pages use a compact dark Material 3 shell, including toolbars, dialogs, and bottom sheets. File Browser provides clickable breadcrumbs, a clipboard banner, name/time/size sorting, add/import actions, and readable contextual multi-select controls. Logs provides source/date filtering and a **Package latest** action that shares the newest live `godot.log` and `sts2.log`, excluding archives. File multi-selection offers share/export; the line-numbered viewer switches between whole-file actions and copy/share/expand-range actions, with working wrap/horizontal-scroll modes, in-file search, and smooth pinch-to-resize text. The Workshop page is unchanged by this UI update.
 You can **Package latest** while the log list is still scanning. The launcher checks global and profile logs first and uses the newest live files found so far. Long-press a log to select it, then tap **Select all** to include new results that match the current filter. Changing the selection manually stops this automatic selection. Share and export use the selection at the time you tap the action.
 After an unexpected exit, reopen the launcher and use **Logs → Package latest** before starting another game. On Android 11+ this also includes the most recent exit report from the last 24 hours if available. **Crash reports** keeps up to five reports from the past week. They include the exit reason, device and launch settings, memory statistics and available stack frames ([native traces on Android 12+](https://developer.android.com/ndk/guides/debug#debug-tombstones)). Android can discard traces. Reports stay local until you choose to share them or use the log assistant. Turning logging off disables collection.
@@ -188,6 +188,27 @@ With the paired engine, background compilation prioritizes learned misses, comba
 [Performance recordings](doc/build/adb-automation-debugging.md#performance-recording) keep the same five measurements for normal frames. Schema 2 also records per-frame transition-mask evidence, compressed state runs, active room/screen/action, combat side/turn/action flags, and the previous frame state needed to distinguish black loading/transition time from visible gameplay. With an updated compatibility pack, the recorder also recognizes the character transition left in place after entering a run. Frames longer than 16.67 ms also report the current activity, measured phases, swap and inter-frame waits, and time not covered by probes. The custom engine reports particle preprocessing, shader compilation, texture uploads, scene creation and text shaping; the paired Mono runtime adds render-thread JIT and GC pauses. These are render-thread timings, not GPU completion times.
 
 Open a recording in the analyzer’s **Device** tab to see estimated whole-device power and energy use, including the screen and other apps. The analyzer infers the current unit (µA or mA) and discharge sign from the recording, including older files. Record unplugged and check coverage before comparing runs. If readings are missing or inconsistent, the analyzer explains why it cannot estimate power.
+
+---
+
+## Differences in this fork
+
+Based on Sts2MobileLauncher commit `78b2fea`, merged with its full history.
+
+- **Steam login stays with Steam.** Upstream's Workshop screens could fetch the list of Steam servers through a third-party relay (`rmbgame.net`) and then send the saved login token to whichever server that list named. Here those lists always come straight from Steam, the login connection refuses any host that isn't Steam's, and the relay is off by default.
+- **Foldables.** The game window is resizeable, so unfolding mid-game can use the whole inner screen.
+- **Updates and bug reports** point to this repository. Compatibility packs still come from upstream and must carry its signature.
+- **No links to shared copies of the game.** Import your own copy or download it with your Steam account.
+
+This build is signed with a different key but keeps upstream's package name (`com.megacrit.sts2re`), so Android won't install it over their app. Back up your saves, then uninstall theirs first.
+
+To bring in later upstream changes:
+
+```bash
+git fetch https://github.com/ModinMobileSTS/Sts2MobileLauncher.git main
+git merge FETCH_HEAD
+git submodule update --init --recursive
+```
 
 ---
 

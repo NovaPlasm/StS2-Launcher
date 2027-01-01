@@ -37,8 +37,8 @@ private val loginHttp by lazy {
         .build()
 }
 
-/** Only literal CM host:port authorities from the official directory can enter login routing. */
-private val cmAuthority = Regex(
+/** Only literal CM host:port authorities can be dialled. Login routing applies the same rule earlier. */
+internal val cmAuthority = Regex(
     """(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:steamserver\.net|steampowered\.com):(?:443|270[0-9]{2})""",
 )
 

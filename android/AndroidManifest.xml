@@ -75,8 +75,10 @@
             android:screenOrientation="sensorLandscape"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="layoutDirection|locale|orientation|keyboardHidden|screenSize|smallestScreenSize|density|keyboard|navigation|screenLayout|uiMode"
-            android:resizeableActivity="false"
+            android:resizeableActivity="true"
             tools:ignore="UnusedAttribute" >
+            <!-- Must stay resizeable: otherwise unfolding a foldable leaves the game
+                 letterboxed at the cover screen's size (size compatibility mode). -->
 
             <meta-data
                 android:name="android.app.shortcuts"

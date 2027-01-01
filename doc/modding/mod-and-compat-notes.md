@@ -162,7 +162,7 @@ MOD 卡片默认折叠，只显示左侧拖拽手柄、名称、版本/作者和
 
 创意工坊下载参考 `Apricityx/WorkshopAndroidDownloader`。公开 `file_url` 走直链，UGC 内容按所选分支和 manifest 从 SteamPipe CDN 分块下载。未登录可尝试匿名会话及公开 CDN，受限内容仍需权限。UGC 默认在非计费网络用 6 路并发、计费网络用 2 路，手动设置的 1–8 路优先。后台传输仍使用低优先级，成功下载的文件按普通 MOD 导入。
 
-默认开启的“创意工坊兼容访问”允许公开社区、常见 Steam 媒体和 API 请求使用 `steamcommunity.rmbgame.net` / `steamstore.rmbgame.net` 第三方转发。关闭后上述请求只走原站，网络不通时前置检查可能失败。这个开关不切换尖塔补给站，也不代理 MOD 文件。Steam 内容目录仍可返回 HTTP-only 区域 CDN，按指定 proxy → origin 顺序尝试并允许区域重定向。Steam 会话失败后尝试公开 CDN 时不会为每一步重复登录。
+“创意工坊兼容访问”（本 fork 默认关闭）开启后允许公开社区、常见 Steam 媒体和 API 请求使用 `steamcommunity.rmbgame.net` / `steamstore.rmbgame.net` 第三方转发。关闭后上述请求只走原站，网络不通时前置检查可能失败。这个开关不切换尖塔补给站，也不代理 MOD 文件。Steam 内容目录仍可返回 HTTP-only 区域 CDN，按指定 proxy → origin 顺序尝试并允许区域重定向。Steam 会话失败后尝试公开 CDN 时不会为每一步重复登录。
 
 工坊与 SteamPipe 本体下载共用自适应 CDN 健康调度：打开创意工坊时会在后台并行探测 Steam 内容目录返回的最多 12 个、最多 4 路并发的区域内容节点，使用不带 token 的 `HEAD /`，按首字节延迟选出首选节点；预热不会阻塞首屏。后续内容请求默认复用该节点及 Steam 指定 proxy → origin 路由，只有连接/超时/502–504/408 等线路故障才把节点短暂降权并切到下一个候选；403 仍只走授权 token 刷新，不把权限问题误判成网络故障。成功吞吐/延迟会继续平滑计分，失败节点短暂指数退避并保留为后备。内容 transport 将 CDN 建连超时收紧到 10 秒，持续传输仍沿用调用方读取/整次请求超时，避免国内网络下一个失效节点长时间阻塞整条队列。UGC 分块与本体分块都受进程级 8 个分块、约 64 MiB 在途内存预算约束，多个 MOD 同时更新不会把每个 MOD 的 1-8 并发简单相乘。
 
