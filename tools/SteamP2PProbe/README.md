@@ -6,8 +6,9 @@ Checks whether the launcher can join an ordinary Steam player without LAN. It si
 
 You need an x64 Linux machine (WSL on Windows works), a Steam account that owns the game, and a friend on another account.
 
-1. Your friend hosts a multiplayer game on their Steam Deck or PC, without `--fastmp`.
-2. Run `./SteamP2PProbe join` and scan the QR code with the Steam mobile app.
+1. On the host's Steam Deck or PC, set **Steam > Settings > In-Game > Steam Networking** to **Friends Only**. [Steam's default](https://support.steampowered.com/kb/9929-UAFN-9329) usually keeps the IP address private, which rules out a direct connection.
+2. Your friend hosts a multiplayer game, without `--fastmp`.
+3. Run `./SteamP2PProbe join` and scan the QR code with the Steam mobile app.
 
 The probe shows you as online and playing for as long as it runs. It doesn't ask for your password, and it forgets the sign-in when it exits.
 
@@ -18,7 +19,7 @@ The probe shows you as online and playing for as long as it runs. It doesn't ask
 | `STEP 3 OK` | The host accepted a direct connection, so Steam multiplayer is possible |
 | `STEP 3 FAILED` | No direct route. The host's Steam may be relay-only, a router may block it, or the game may listen on another port |
 
-On step 3, the host's Steam setting under **Settings > In Game > Steam Networking** matters: it has to allow sharing IP addresses with friends.
+If step 3 passes, try again with the host's setting back on **Default** to see whether players will need to change it.
 
 ## Build it
 
