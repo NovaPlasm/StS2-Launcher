@@ -5,14 +5,6 @@
 #include <string.h>
 #include <time.h>
 
-#ifdef __ANDROID__
-#include <android/log.h>
-#define INFO(...) __android_log_print(ANDROID_LOG_INFO, "Sts2Steam", __VA_ARGS__)
-#else
-#include <stdio.h>
-#define INFO(...) fprintf(stderr, __VA_ARGS__)
-#endif
-
 // SteamClient017, SteamUser023, SteamFriends017, SteamMatchMaking009,
 // SteamNetworkingSockets012 and SteamNetworkingUtils004. ARM64 CSteamID is a
 // trivial uint64_t aggregate. Never use a slot against a different interface.

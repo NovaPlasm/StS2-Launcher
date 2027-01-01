@@ -3,6 +3,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+// Never log account names, SteamIDs or tokens.
+#ifdef __ANDROID__
+#include <android/log.h>
+#define INFO(...) __android_log_print(ANDROID_LOG_INFO, "Sts2Steam", __VA_ARGS__)
+#else
+#include <stdio.h>
+#define INFO(...) fprintf(stderr, __VA_ARGS__)
+#endif
+
 // Process-wide, published only after the game pipe is bound to the authorized user/app.
 typedef struct {
     int32_t user;
@@ -22,7 +31,8 @@ typedef struct {
 
 // Implemented by the game API bridge. Nonzero rejects missing interfaces.
 int sts2_bind_steam_api(const SteamGamePipe *game);
-// 0 off, 1 pending, 2 ready, negative terminal error. Nonblocking.
+// 0 off, 1 pending, 2 ready, negative terminal error (-31..-37: which pipe step
+// failed; -200 and below: login failed, minus Steam's EResult). Nonblocking.
 int sts2_steam_status(void);
 
 // Publish/clear the app-level rich-presence status after the authorized game pipe is ready.

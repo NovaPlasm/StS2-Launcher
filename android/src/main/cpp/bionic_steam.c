@@ -5,6 +5,7 @@
 #endif
 #include "bionic_steam.h"
 
+#include <arpa/inet.h>
 #include <dlfcn.h>
 #include <jni.h>
 #include <limits.h>
@@ -12,6 +13,8 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -21,6 +24,11 @@ enum {
     OFF = 0, STARTING = 1, READY = 2,
     RUNTIME_FAILED = -1, LOGIN_FAILED = -2, PIPE_FAILED = -3,
     NOT_AUTHORIZED = -4, DISCONNECTED = -5, STOPPED = -6,
+    // Refinements of PIPE_FAILED, shown by the compatibility pack. Java sees PIPE_FAILED.
+    ENGINE_FAILED = -31, GLOBAL_USER_FAILED = -32, ENGINE_API_FAILED = -33,
+    GAME_PIPE_FAILED = -34, ATTACH_FAILED = -35, GAME_CLIENT_FAILED = -36, GAME_API_FAILED = -37,
+    // Refines LOGIN_FAILED: minus the EResult, or the bare value if Steam never answered. Java sees LOGIN_FAILED.
+    LOGIN_RESULT = -200,
 };
 
 // One session per Godot process. Terminal states cannot be overwritten, even by
@@ -67,6 +75,8 @@ typedef struct {
     void *friends;
     void *apps;
     bool connected;
+    int32_t login_result;  // Last EResult before the login completed.
+    bool login_ended;      // Steam stopped trying. It also reports attempts it is still retrying.
 } Host;
 
 // AArch64 C++ ABI: explicit this, CSteamID passed/returned as one 64-bit word.
@@ -93,12 +103,44 @@ static bool set_endpoint(const char *name, const char *address) {
     return setenv(name, address, 1) == 0 && setenv(per_process, address, 1) == 0;
 }
 
+// Loopback ports are shared by every Android app, and GameNative uses the same
+// defaults. Bind without SO_REUSEADDR, so a port that is still closing counts as busy.
+static int reserve_port(uint16_t preferred, uint16_t *port) {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        struct sockaddr_in address = {.sin_family = AF_INET, .sin_port = htons(attempt ? 0 : preferred),
+                                      .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+        socklen_t length = sizeof address;
+        int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0) return -1;
+        if (bind(fd, (struct sockaddr *) &address, sizeof address) == 0 &&
+            getsockname(fd, (struct sockaddr *) &address, &length) == 0) {
+            *port = ntohs(address.sin_port);
+            return fd;
+        }
+        close(fd);
+    }
+    return -1;
+}
+
+static bool configure_endpoints(void) {
+    uint16_t master = 57343, service = 57344;
+    // Hold both until both are chosen. If neither bind works, let the client try the defaults.
+    int first = reserve_port(master, &master), second = reserve_port(service, &service);
+    if (first >= 0) close(first);
+    if (second >= 0) close(second);
+    INFO("IPC ports master=%u service=%u probe=%d", master, service, first >= 0 && second >= 0);
+    char address[32];
+    snprintf(address, sizeof address, "127.0.0.1:%u", master);
+    if (!set_endpoint("Steam3Master", address)) return false;
+    snprintf(address, sizeof address, "127.0.0.1:%u", service);
+    return set_endpoint("SteamClientService", address);
+}
+
 static bool configure_environment(void) {
     // Java supplies HOME, STEAM_SSL_CERT_FILE and Android's steam_appid.txt.
     char id[11];
     snprintf(id, sizeof id, "%u", app_id);
-    return set_endpoint("Steam3Master", "127.0.0.1:57343") &&
-           set_endpoint("SteamClientService", "127.0.0.1:57344") &&
+    return configure_endpoints() &&
            setenv("SteamAppId", id, 1) == 0 && setenv("SteamGameId", id, 1) == 0;
 }
 
@@ -152,13 +194,13 @@ static int prepare_client(Host *host, const char *dir) {
 
     if (sts2_steam_status() != STARTING) return STOPPED;
     void *engine = host->create_interface("CLIENTENGINE_INTERFACE_VERSION005", NULL);
-    if (!engine) return PIPE_FAILED;
+    if (!engine) return ENGINE_FAILED;
     int32_t user = create_global(&host->pipe);
-    if (!user || !host->pipe) return PIPE_FAILED;
+    if (!user || !host->pipe) return GLOBAL_USER_FAILED;
     host->user = METHOD(engine, ENGINE_USER, EngineGetter)(engine, user, host->pipe);
     host->friends = METHOD(engine, ENGINE_FRIENDS, EngineGetter)(engine, user, host->pipe);
     host->apps = METHOD(engine, ENGINE_APPS, EngineGetter)(engine, user, host->pipe);
-    return host->user && host->friends ? 0 : PIPE_FAILED;
+    return host->user && host->friends ? 0 : ENGINE_API_FAILED;
 }
 
 static int log_on(Host *host, const Launch *launch) {
@@ -195,6 +237,12 @@ static int poll_global(Host *host) {
     SteamCallback message;
     for (int i = 0; i < 64 && sts2_steam_status() > OFF; ++i) {
         if (!game.get_callback(host->pipe, &message)) break;
+        // SteamServerConnectFailure_t is an EResult and then bool m_bStillRetrying.
+        int32_t result = 0;
+        bool retrying = false;
+        if (message.param && message.size >= (int32_t) sizeof result) memcpy(&result, message.param, sizeof result);
+        if (message.id == CONNECT_FAILURE && message.param && message.size > (int32_t) sizeof result)
+            retrying = ((const unsigned char *) message.param)[sizeof result] != 0;
         game.free_callback(host->pipe);
         switch (message.id) {
             case SERVERS_CONNECTED:
@@ -202,7 +250,11 @@ static int poll_global(Host *host) {
                 break;
             case CONNECT_FAILURE:
             case SERVERS_DISCONNECTED:
-                return host->connected ? DISCONNECTED : LOGIN_FAILED;
+                INFO("Steam connection callback=%d result=%d retrying=%d", message.id, result, retrying);
+                if (host->connected) return DISCONNECTED;
+                host->login_result = result;
+                host->login_ended = !retrying;
+                break;
             case SHUTDOWN:
                 return STOPPED;
         }
@@ -210,15 +262,46 @@ static int poll_global(Host *host) {
     return sts2_steam_status() > OFF ? 0 : STOPPED;
 }
 
-static int wait_for_login(Host *host) {
-    int64_t deadline = now_ms() + 45000;
+// Network trouble only. Never repeat a login that Steam refused: that can lock the account out.
+static bool transient_login_result(int32_t result) {
+    switch (result) {
+        case 3:   // NoConnection
+        case 10:  // Busy
+        case 16:  // Timeout
+        case 20:  // ServiceUnavailable
+        case 35:  // ConnectFailed
+        case 36:  // HandshakeFailed
+        case 37:  // IOFailure
+        case 38:  // RemoteDisconnect
+        case 48:  // TryAnotherCM
+            return true;
+        default:
+            return false;
+    }
+}
+
+static int wait_for_login(Host *host, const Launch *launch) {
+    int64_t deadline = now_ms() + 45000, next_login = 0;
+    int retries = 0;
     while (now_ms() < deadline) {
         int error = poll_global(host);
         if (error) return error;
         if (host->connected && logged_on(host)) return 0;
+        if (host->login_ended && !host->connected) {
+            if (!transient_login_result(host->login_result) || retries == 3) break;
+            if (!next_login) next_login = now_ms() + 2000;
+            if (now_ms() >= next_login) {
+                ++retries;
+                next_login = 0;
+                host->login_ended = false;
+                INFO("Steam login retry=%d", retries);
+                error = log_on(host, launch);
+                if (error) return error;
+            }
+        }
         pause_ms(25);
     }
-    return LOGIN_FAILED;
+    return LOGIN_RESULT - (host->login_result > 0 ? host->login_result : 0);
 }
 
 static int connect_game(Host *host) {
@@ -226,23 +309,35 @@ static int connect_game(Host *host) {
         METHOD(host->apps, APPS_REQUEST_INFO, bool (*)(void *, const uint32_t *, int))(
                 host->apps, &app_id, 1);
     }
-    game.pipe = host->create_pipe();
-    if (!game.pipe || game.pipe == host->pipe) return PIPE_FAILED;
-
-    // A freshly logged-in global user is not immediately attachable to a second pipe.
-    int64_t deadline = now_ms() + 15000;
-    while (now_ms() < deadline) {
+    // A freshly logged-in global user is not immediately attachable to a second pipe, and the
+    // first login on a device still has to fetch its licenses. Ask for the app's ownership
+    // ticket here too: waiting until after the attach would leave nothing to trigger it.
+    // The compatibility pack gives the whole startup 90 seconds.
+    bool ticket = false;
+    int attempts = 0;
+    int64_t start = now_ms(), next_ticket = start;
+    while (now_ms() - start < 30000) {
         int error = poll_global(host);
         if (error) return error;
         if (!logged_on(host)) return DISCONNECTED;
-        game.user = host->connect_user(game.pipe);
+        if (!ticket && now_ms() >= next_ticket) {
+            ticket = METHOD(host->user, USER_UPDATE_TICKET, bool (*)(void *, uint32_t, bool))(
+                    host->user, app_id, false);
+            next_ticket = now_ms() + 2000;
+        }
+        if (!game.pipe) game.pipe = host->create_pipe();
+        if (game.pipe == host->pipe) return GAME_PIPE_FAILED;
+        ++attempts;
+        if (game.pipe) game.user = host->connect_user(game.pipe);
         if (game.user) {
             game.client = host->create_interface("SteamClient017", NULL);
-            return game.client ? 0 : PIPE_FAILED;
+            INFO("Game attached attempts=%d ms=%d", attempts, (int) (now_ms() - start));
+            return game.client ? 0 : GAME_CLIENT_FAILED;
         }
         pause_ms(100);
     }
-    return PIPE_FAILED;
+    INFO("Game attach timed out pipe=%d ticket=%d attempts=%d", game.pipe != 0, ticket, attempts);
+    return game.pipe ? ATTACH_FAILED : GAME_PIPE_FAILED;
 }
 
 static int authorize_game(Host *host, uint64_t expected_id) {
@@ -251,7 +346,7 @@ static int authorize_game(Host *host, uint64_t expected_id) {
     void *utils = METHOD(client, CLIENT_UTILS, UtilsGetter)(client, game.pipe, "SteamUtils009");
     void *apps = METHOD(client, CLIENT_APPS, SteamGetter)(
             client, game.user, game.pipe, "STEAMAPPS_INTERFACE_VERSION008");
-    if (!user || !utils || !apps) return PIPE_FAILED;
+    if (!user || !utils || !apps) return GAME_API_FAILED;
 
     // App data and the license list can arrive after the connection callback.
     // Requesting a ticket is NOT evidence of ownership; require the public query.
@@ -276,7 +371,7 @@ static int authorize_game(Host *host, uint64_t expected_id) {
 
 static int serve_game(Host *host) {
     if (sts2_steam_status() != STARTING) return STOPPED;
-    if (sts2_bind_steam_api(&game) != 0) return PIPE_FAILED;
+    if (sts2_bind_steam_api(&game) != 0) return GAME_API_FAILED;
     int error = poll_global(host);
     if (error) return error;
     if (!logged_on(host)) return DISCONNECTED;
@@ -304,13 +399,16 @@ static void *login_worker(void *arg) {
     uint64_t steam_id = launch->steam_id;
     Host host = {0};
     int result = prepare_client(&host, launch->lib_dir);
+    if (!result) INFO("Client ready; signing in");
     if (!result) result = log_on(&host, launch);
+    if (!result) result = wait_for_login(&host, launch);
     discard_launch(launch);
-    if (!result) result = wait_for_login(&host);
+    if (!result) INFO("Signed in; attaching game");
     if (!result) result = connect_game(&host);
     if (!result) result = authorize_game(&host, steam_id);
     if (!result) result = serve_game(&host);
     sts2_steam_clear_presence();
+    INFO("Steam session ended reason=%d", result);
     finish(result);
     // LogOff also cancels an outstanding LogOn. Never unload the client or
     // release pipes/interfaces underneath a game thread still returning from it.
@@ -372,7 +470,8 @@ JNIEXPORT void JNICALL Java_com_godot_game_BionicSteam_nativeStart(
 JNIEXPORT jint JNICALL Java_com_godot_game_BionicSteam_nativeStatus(JNIEnv *env, jclass clazz) {
     (void) env;
     (void) clazz;
-    return sts2_steam_status();
+    int current = sts2_steam_status();
+    return current <= LOGIN_RESULT ? LOGIN_FAILED : current <= ENGINE_FAILED ? PIPE_FAILED : current;
 }
 
 void sts2_steam_stop(void) {
