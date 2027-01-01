@@ -33,7 +33,7 @@ static void post(int id, int result, bool retrying) {
 }
 static void fake_information(void *self, const char *account, const char *password, bool remember) {
     (void) self;
-    assert(!strcmp(account, "fixture") && !*password && !remember);
+    assert(!strcmp(account, "fixture") && !*password && remember);
 }
 static void fake_token(void *self, const char *token, const char *account) {
     (void) self;

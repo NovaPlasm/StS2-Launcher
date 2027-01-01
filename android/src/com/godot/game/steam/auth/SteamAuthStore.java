@@ -9,6 +9,7 @@ import androidx.security.crypto.EncryptedSharedPreferences;
 import androidx.security.crypto.MasterKey;
 
 import com.godot.game.R;
+import com.godot.game.SteamClientFiles;
 
 import java.text.DateFormat;
 import java.util.Date;
@@ -227,6 +228,7 @@ public final class SteamAuthStore {
 			}
 			loginVersion++;
 		}
+		SteamClientFiles.delete(context);
 	}
 
 	private static SteamAuthTransactionHandle parsePendingTransaction(SharedPreferences prefs, boolean returnExpiredOnce) {

@@ -2805,6 +2805,7 @@ public final class ExtraSettingsRepository {
 		}
 		for (File child : listChildren(currentFile)) {
 			String relativePath = getRelativePath(rootDirectory, child);
+			if (SteamClientFiles.contains(relativePath)) continue;
 			if (isDeviceBoundAuthPrefs(relativePath)) continue;
 			int mode = ModInstallStore.modeNoFollow(child);
 			if (OsConstants.S_ISLNK(mode)) continue;

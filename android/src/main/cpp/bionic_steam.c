@@ -88,7 +88,7 @@ typedef void *(*UtilsGetter)(void *, int32_t, const char *);
 enum {
     // CLIENTENGINE_INTERFACE_VERSION005 and its private interfaces, 20260709 only.
     ENGINE_USER = 8, ENGINE_FRIENDS = 13, ENGINE_APPS = 17,
-    USER_LOG_ON = 1, USER_LOG_OFF = 3, USER_LOGGED_ON = 4,
+    USER_LOG_ON = 1, USER_LOGGED_ON = 4,
     USER_SET_LOGIN_INFORMATION = 54, USER_SET_LOGIN_TOKEN = 56, USER_UPDATE_TICKET = 69,
     FRIENDS_SET_PERSONA_STATE = 5, APPS_REQUEST_INFO = 7,
     // Public SDK: SteamClient017, SteamUser019, SteamUtils009 and ISteamApps008.
@@ -204,10 +204,12 @@ static int prepare_client(Host *host, const char *dir) {
 }
 
 static int log_on(Host *host, const Launch *launch) {
-    // Use only this session's token. Never ask the client to remember credentials.
+    // Always pass the token. It belongs to a persistent session, so the login must also say
+    // "remember": Steam treats a mismatch as a one-time login and revokes the token.
+    // SteamClientFiles keeps whatever the client caches out of backups and sign-outs.
     if (sts2_steam_status() != STARTING) return STOPPED;
     METHOD(host->user, USER_SET_LOGIN_INFORMATION, void (*)(void *, const char *, const char *, bool))(
-            host->user, launch->account, "", false);
+            host->user, launch->account, "", true);
     if (sts2_steam_status() != STARTING) return STOPPED;
     METHOD(host->user, USER_SET_LOGIN_TOKEN, void (*)(void *, const char *, const char *))(
             host->user, launch->token, launch->account);
@@ -410,9 +412,10 @@ static void *login_worker(void *arg) {
     sts2_steam_clear_presence();
     INFO("Steam session ended reason=%d", result);
     finish(result);
-    // LogOff also cancels an outstanding LogOn. Never unload the client or
-    // release pipes/interfaces underneath a game thread still returning from it.
-    if (host.user) METHOD(host.user, USER_LOG_OFF, void (*)(void *))(host.user);
+    // Never call LogOff: Steam then revokes the refresh token that the whole launcher
+    // shares, and every later login fails with AccessDenied. The connection closes with
+    // the process. Nor unload the client or release pipes/interfaces underneath a game
+    // thread still returning from it.
     return NULL;
 }
 
