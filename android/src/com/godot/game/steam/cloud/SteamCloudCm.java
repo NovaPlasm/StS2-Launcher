@@ -1,10 +1,8 @@
 package com.godot.game.steam.cloud;
 
 import java.io.IOException;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
-import java.net.URI;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -21,6 +19,7 @@ import java.util.concurrent.ForkJoinPool;
 import in.dragonbra.javasteam.networking.steam3.ProtocolTypes;
 import in.dragonbra.javasteam.steam.discovery.ServerRecord;
 import in.dragonbra.javasteam.steam.discovery.SmartCMServerList;
+import top.apricityx.workshop.steam.protocol.SteamLoginCmKt;
 import top.apricityx.workshop.steam.protocol.SteamServerPreference;
 
 /** Orders only Steam directory candidates and bounded local fallbacks. */
@@ -44,8 +43,9 @@ final class SteamCloudCm {
         List<Candidate> servers = new ArrayList<>();
         try {
             for (ServerRecord record : lookup(directory::getAllEndPoints, LOOKUP_MS)) {
-                if (record.getProtocolTypes().contains(ProtocolTypes.WEB_SOCKET) && record.getPort() > 0) {
-                    servers.add(new Candidate(record.getEndpoint(), "Steam server list"));
+                InetSocketAddress endpoint = record.getEndpoint();
+                if (record.getProtocolTypes().contains(ProtocolTypes.WEB_SOCKET) && isSteamHost(endpoint)) {
+                    servers.add(new Candidate(endpoint, "Steam server list"));
                 }
             }
         } catch (IOException ignored) { }
@@ -56,61 +56,51 @@ final class SteamCloudCm {
             if (seen.add(server.key())) result.add(server);
             if (result.size() == MAX_DIRECTORY_SERVERS) break;
         }
-        addFallback(result, seen, cache, "Cached websocket CM", true);
-        addFallback(result, seen, SmartCMServerList.getDefaultServerWebSocket(), "JavaSteam default websocket CM", false);
+        addFallback(result, seen, cache, "Cached websocket CM");
+        addFallback(result, seen, SmartCMServerList.getDefaultServerWebSocket(), "JavaSteam default websocket CM");
         return result;
     }
 
-    private static void addFallback(List<Candidate> result, Set<String> seen, String address, String source, boolean literalOnly) {
-        if (address == null || address.trim().isEmpty()) return;
-        try {
-            URI uri = URI.create("wss://" + address.trim());
-            String host = uri.getHost();
-            int port = uri.getPort() == -1 ? 443 : uri.getPort();
-            if (host == null || uri.getRawUserInfo() != null || !address.trim().equals(uri.getRawAuthority())
-                || port < 1 || port > 65535) return;
-            if (literalOnly && host.indexOf(':') < 0 && !host.matches("[0-9.]+")) return;
-            Candidate candidate = new Candidate(InetSocketAddress.createUnresolved(host, port), source);
-            if (seen.add(candidate.key())) result.add(candidate);
-        } catch (IllegalArgumentException ignored) { }
+    private static void addFallback(List<Candidate> result, Set<String> seen, String address, String source) {
+        String authority = address == null ? "" : address.trim().toLowerCase(Locale.ROOT);
+        if (!SteamLoginCmKt.isSteamCmAuthority(authority)) return;
+        int colon = authority.lastIndexOf(':');
+        Candidate candidate = new Candidate(InetSocketAddress.createUnresolved(
+            authority.substring(0, colon), Integer.parseInt(authority.substring(colon + 1))), source);
+        if (seen.add(candidate.key())) result.add(candidate);
+    }
+
+    static boolean isSteamHost(InetSocketAddress endpoint) {
+        return SteamLoginCmKt.isSteamCmAuthority(
+            formatHostPort(endpoint.getHostString().toLowerCase(Locale.ROOT), endpoint.getPort()));
     }
 
     interface Dialer { void connect(ServerRecord record, String source, long timeoutMs) throws IOException, InterruptedException; }
 
     ServerRecord connect(List<Candidate> candidates, long startedNs, Dialer dialer) throws IOException, InterruptedException {
-        Set<InetSocketAddress> tried = new HashSet<>();
+        int tried = 0;
         IOException lastFailure = null;
         for (Candidate candidate : candidates) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            InetAddress[] addresses;
+            InetSocketAddress endpoint = candidate.endpoint;
+            if (!isSteamHost(endpoint)) continue;
+            long lookupMs = Math.min(LOOKUP_MS, remainingMs(startedNs));
             try {
-                InetSocketAddress endpoint = candidate.endpoint;
-                addresses = endpoint.getAddress() == null
-                    ? lookup(() -> InetAddress.getAllByName(endpoint.getHostString()), Math.min(LOOKUP_MS, remainingMs(startedNs)))
-                    : new InetAddress[] { endpoint.getAddress() };
+                // Dial by name, never by address: JavaSteam's TLS checks the certificate against
+                // the host it is given, and accepts any trusted certificate for a bare IP.
+                ServerRecord record = lookup(() -> ServerRecord.createServer(
+                    endpoint.getHostString(), endpoint.getPort(), ProtocolTypes.WEB_SOCKET), lookupMs);
+                long timeoutMs = Math.min(HANDSHAKE_MS, remainingMs(startedNs));
+                tried++;
+                dialer.connect(record, candidate.source, timeoutMs);
+                routes.reachable(candidate.key());
+                return record;
             } catch (IOException error) {
                 routes.unavailable(candidate.key());
                 lastFailure = error;
-                continue;
-            }
-            for (InetAddress ip : addresses) {
-                if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-                int port = candidate.endpoint.getPort();
-                if (!tried.add(new InetSocketAddress(ip, port))) continue;
-                // The JavaSteam string factory splits IPv6 literals at colons.
-                ServerRecord record = ServerRecord.createServer(ip.getHostAddress(), port, ProtocolTypes.WEB_SOCKET);
-                long timeoutMs = Math.min(HANDSHAKE_MS, remainingMs(startedNs));
-                try {
-                    dialer.connect(record, candidate.source, timeoutMs);
-                    routes.reachable(candidate.key());
-                    return record;
-                } catch (IOException error) {
-                    routes.unavailable(candidate.key());
-                    lastFailure = error;
-                }
             }
         }
-        throw new IOException("Unable to connect to Steam websocket CM (" + tried.size() + " endpoints).", lastFailure);
+        throw new IOException("Unable to connect to Steam websocket CM (" + tried + " endpoints).", lastFailure);
     }
 
     private static long remainingMs(long startedNs) throws SocketTimeoutException {

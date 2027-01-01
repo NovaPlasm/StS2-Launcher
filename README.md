@@ -195,7 +195,7 @@ Open a recording in the analyzer’s **Device** tab to see estimated whole-devic
 
 Based on Sts2MobileLauncher commit `78b2fea`, merged with its full history.
 
-- **Steam login stays with Steam.** Upstream's Workshop screens could fetch the list of Steam servers through a third-party relay (`rmbgame.net`) and then send the saved login token to whichever server that list named. Here those lists always come straight from Steam, the login connection refuses any host that isn't Steam's, and the relay is off by default.
+- **Steam login stays with Steam.** Upstream's Workshop screens could fetch the list of Steam servers through a third-party relay (`rmbgame.net`) and then send the saved login token to whichever server that list named. Here those lists always come straight from Steam, the login connection refuses any host that isn't Steam's, and the relay is off by default. Cloud saves connect to Steam by name so that the server's certificate is checked; upstream connects by IP address, where any trusted certificate was accepted.
 - **Foldables.** The game window is resizeable, so unfolding mid-game can use the whole inner screen.
 - **Updates and bug reports** point to this repository. Compatibility packs still come from upstream and must carry its signature.
 - **No links to shared copies of the game.** Import your own copy or download it with your Steam account.

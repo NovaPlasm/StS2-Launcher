@@ -589,11 +589,9 @@ public final class Sts2SteamCloudClient implements AutoCloseable {
         if (endpoint == null) {
             return;
         }
-        String address = endpoint.getHostString();
-        if (endpoint.getAddress() != null && !isBlank(endpoint.getAddress().getHostAddress())) {
-            address = endpoint.getAddress().getHostAddress();
-        }
-        address = SteamCloudCm.formatHostPort(address, endpoint.getPort());
+        // Keep the name, not the address, so a later connection can check the certificate.
+        if (!SteamCloudCm.isSteamHost(endpoint)) return;
+        String address = SteamCloudCm.formatHostPort(endpoint.getHostString(), endpoint.getPort());
         try {
             writeTextFile(lastCmEndpointFile, address + "\n");
         } catch (IOException ignored) {

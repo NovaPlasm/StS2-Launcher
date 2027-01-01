@@ -42,6 +42,9 @@ internal val cmAuthority = Regex(
     """(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:steamserver\.net|steampowered\.com):(?:443|270[0-9]{2})""",
 )
 
+/** The same rule for the Steam Cloud client, which connects through JavaSteam. */
+fun isSteamCmAuthority(authority: String): Boolean = cmAuthority.matches(authority)
+
 internal class SteamLoginCm(
     private val routes: () -> SteamLoginRoutes,
     private val onConnect: () -> Unit,
